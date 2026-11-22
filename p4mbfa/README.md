@@ -54,7 +54,7 @@ clean speech, so it favours low-noise training).
 | `Tabahi/mbfa-other-alphabetic` | mo01b, 3 | 0.02 | 39.8 h | FLEURS val_loss 2.628 (decoder `boundary_bonus_weight: 0`) |
 | `Tabahi/mbfa-abjad` | mp01a, 5 | 0.02 | 38.2 h | FLEURS val_loss 2.855 |
 | `Tabahi/mbfa-brahmic` | mb01a, 4 | 0.02 | 16.8 h | FLEURS val_loss 3.555 |
-| `Tabahi/mbfa-cjk` | mc01a, 13 | 0.02 | ~9 h (62% sample) | FLEURS val_loss 2.596 |
+| `Tabahi/mbfa-cjk` | mc02a, 9 | 0.02 | 14.9 h | FLEURS val_loss 2.830 |
 | `Tabahi/mbfa-vietnamese` | mv01a, 6 | 0.02 | 8.7 h | FLEURS val_loss 3.347 |
 | `Tabahi/mbfa-thai` | mt01a, 8 | 0.02 | 7.8 h (Thai; Khmer excluded) | FLEURS val_loss 2.523 |
 | `Tabahi/mbfa-japanese` | mj01a, 8 | 0.02 | 7.0 h | FLEURS val_loss 2.349 + frame accuracy |
@@ -92,7 +92,7 @@ the trunk and `phg_head` are kept, `ph_head` and `tone_head` are rebuilt for the
 | `mbfa_hp_other_alphabetic.yaml` | other_alphabetic | 104 | 39.8 | masked | |
 | `mbfa_hp_abjad.yaml` | abjad | 90 | 38.2 | masked | |
 | `mbfa_hp_brahmic.yaml` | brahmic | 96 | 16.8 | masked | |
-| `mbfa_hp_cjk.yaml` | cjk | 48 | 14.9 | trained | segmented (cmn longest match, yue pycantonese) |
+| `mbfa_hp_cjk.yaml` | cjk | 54 | 14.9 | trained | segmented (cmn longest match, yue pycantonese) |
 | `mbfa_hp_vietnamese.yaml` | vietnamese | 45 | 8.7 | trained | |
 | `mbfa_hp_thai_khmer.yaml` | thai_khmer | 38 | 7.8 | trained | `exclude_langs: [km]`, `min_kept_frac: 0.85` |
 | `mbfa_hp_japanese.yaml` | japanese | 28 | 7.0 | masked | segmented (fugashi + unidic-lite) |

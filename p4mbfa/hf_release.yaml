@@ -90,15 +90,15 @@ models:
 
   mbfa-cjk:
     suite: p4mbfa
-    checkpoint: tmp/training/p4mbfa/mc01a/m_mc01a_epoch=13_step=476_val_loss=2.5963.ckpt
-    ckpt_name: cjk_fleurs9h_mc01a_e13_val_loss=2.596.ckpt
+    checkpoint: tmp/training/p4mbfa/mc02a/m_mc02a_epoch=9_step=550_val_loss=2.8302.ckpt
+    ckpt_name: cjk_fleurs15h_mc02a_e9_val_loss=2.830.ckpt
     trained_langs: [cmn, yue]
-    train_data: "FLEURS cjk, a 62% sample (train_limit 100000): ~9 of 14.9 h, training noise_level 0.02"
+    train_data: "FLEURS cjk, 14.92 h, training noise_level 0.02"
     selected_on: "FLEURS val_loss (best of 30 epochs)"
     metrics:
-      val_loss: 2.5963
-      val_frame_acc: 0.4795
-      val_frame_acc_groups: 0.6120
+      val_loss: 2.8302
+      val_frame_acc: 0.4667
+      val_frame_acc_groups: 0.5797
     note: "Trunk and phg_head from latin ma02a (final epoch), ph_head and tone_head trained fresh."
 
   mbfa-cyrillic:
