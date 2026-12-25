@@ -1,29 +1,33 @@
 '''
-Segment dataset for p4mbfa: standard_g2p gold labels (.gs.json), read as one language group.
+Segment dataset for p4mbfa: ZerZabar gold labels (.gs.json), read as one language group, or as
+gold itself (lang_group 'fallback', see label_space.py).
 
 Expects `paths_list` to be a list of dicts with keys 'audio' (absolute) and 'srt' (absolute, or
 '$/...' relative to `metadata_base`), as `splits.get_splits` returns them. Each `.srt.json` has a
-`.gs.json` next to it, written by standard_g2p's `phonemize_srt`:
+`.gs.json` next to it, written by `p4mbfa/label_gs.py`:
 
-    {"lang": "slv", "tonal": false, "tone_layer": false, "needs_word_segmentation": false,
-     "word_segmenter": null, "n_tones": 22, "n_gold_ph": 270, "n_gold_phg": 15, ...,
+    {"lang": "sl", "g2p_version": "0.1.5", "heteronyms_auto": false,
+     "tonal": false, "needs_word_segmentation": false, "word_segmenter": null, "n_tones": 22, "n_gold_ph": 270, "n_gold_phg": 15, ...,
      "segments": [{"start": 0.0, "end": 9.6, "gold_ph": [...], "gold_phg": [...],
                    "tone": [...], "phonemes": [...], ...}]}
 
-Stored labels are GOLD indices; `LGI.to_local` converts them to the language group's local
+Stored labels are GOLD indices; `label_space.to_local` converts them to the language group's local
 indices here, at load time (see check_data.py, which this reproduces).
 
 ## What raises, and what is only counted
 
 RAISES (a contract is broken, so nothing downstream would mean anything):
-  - the yaml's `n_tokens` / `n_tones` / `n_phg` disagree with standard_g2p's tables, or a file
+  - the yaml's `n_tokens` / `n_tones` / `n_phg` disagree with ZerZabar's tables, or a file
     header disagrees with them;
+  - a file was labelled by another ZerZabar version than the installed one, or the files mix
+    `heteronyms_auto` settings within a language (relabel with label_gs.py);
+  - a file's language has no ZerZabar model ('und': a guess from the spelling);
   - a segment converts to a different language group or token count than the yaml's;
   - `<blank>` (0) appears in a label sequence, or a label is out of range;
   - `gold_phg` is not index-aligned with `gold_ph`, or a SIL token's group is not SIL_GROUP;
   - a segment has no `gold_ph_count`, or its tone layer does not expand onto `local_ph` with it
     (see `_tone_sequence`);
-  - an audio file's sample rate is not `sample_rate`, or it is much shorter than its segment;
+  - an audio file's sample rate is below `sample_rate` (above it is resampled), or it is much shorter than its segment;
   - fewer than `min_kept_frac` of the files or segments survive the filters.
 
 COUNTED AND PRINTED (the filters check_data.py defines, plus two it implies):
@@ -32,7 +36,7 @@ COUNTED AND PRINTED (the filters check_data.py defines, plus two it implies):
   - segments outside [duration_min, duration_max], with more than `max_fold_frac` of their
     tokens folded to `<unk>`, with fewer than `ph_seq_min` or more than `ph_seq_max` tokens,
     or outside [tokens_per_sec_min, tokens_per_sec_max];
-  - nonzero tone values in a file whose `tone_layer` is False. These are kept - the tone term
+  - nonzero tone values in a file whose `tonal` is False. These are kept - the tone term
     is masked for such clips anyway - but counted, because they are G2P artifacts (measured on
     FLEURS 'latin': 8 segments, `mri` and `ron`).
 '''
@@ -40,30 +44,33 @@ import gc
 import hashlib
 import json
 import os
-import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List
 
+import soundfile
 import torch
 import torchaudio
+import zerzabar
 from torch.utils.data import Dataset
 from tqdm import tqdm
 
+from zerzabar import lang_group_inventory as LGI
+from zerzabar import phoneme_features as PF
+from zerzabar import phoneme_inventory_gold as PI
+from zerzabar.ipa import N_TONES
+from zerzabar.lang_codes import UND
+
 from local_paths import get_path
-
-sys.path.append(get_path('standard_g2p_repo'))
-from standard_g2p import gold_g2p as GP                      # noqa: E402
-from standard_g2p import lang_group_inventory as LGI         # noqa: E402
-
-from p4mbfa.loss import NO_TONE, SIL_CLASS, SIL_GROUP        # noqa: E402
+from p4mbfa import label_space as LS
+from p4mbfa.loss import NO_TONE, SIL_CLASS, SIL_GROUP
 
 METADATA_BASE = get_path("metadata_base")
 tmp_dir = "tmp/training"
 
 BLANK_TOKEN = 0
 PAD_LABEL = -100            # ignore_index convention; `loss.prepare_targets` clamps it
-CACHE_VERSION = 2           # bump when the cached layout or the filter semantics change
+CACHE_VERSION = 3           # bump when the cached layout or the filter semantics change
 
 
 def resolve_metadata_path(path):
@@ -84,38 +91,37 @@ def gs_path_of(srt_path):
 
 def verify_inventory(lang_group, n_tokens, n_tones, n_phg):
     '''
-    The yaml's label-space sizes against standard_g2p's tables. Returns the language group's
+    The yaml's label-space sizes against ZerZabar's tables. Returns the language group's
     token list. Raises on any mismatch: a head sized from the yaml and labels sized from the
     tables would otherwise disagree silently.
     '''
-    known = LGI.list_all_lang_groups
+    known = LS.known_groups()
     if lang_group not in known:
         raise ValueError(f"unknown lang_group {lang_group!r}; known: {known}")
-    tokens = list(LGI.tokens(lang_group))
+    tokens = LS.tokens(lang_group)
     checks = {
-        f"n_tokens ({lang_group})": (int(n_tokens), int(LGI.n_tokens(lang_group))),
-        "n_tokens vs len(tokens)": (int(n_tokens), len(tokens)),
-        "n_tones": (int(n_tones), int(GP.N_TONES)),
-        "n_phg": (int(n_phg), int(GP.phoneme_features.N_GROUPS)),
+        f"n_tokens ({lang_group})": (int(n_tokens), len(tokens)),
+        "n_tones": (int(n_tones), int(N_TONES)),
+        "n_phg": (int(n_phg), int(PF.N_GROUPS)),
     }
     bad = {k: v for k, v in checks.items() if v[0] != v[1]}
     if bad:
-        raise ValueError("yaml label spaces disagree with standard_g2p (yaml, tables): "
+        raise ValueError("yaml label spaces disagree with ZerZabar (yaml, tables): "
                          + ", ".join(f"{k}: {v}" for k, v in bad.items()))
     # `loss.py` hard-codes these indices; a regenerated table that moves them must fail here.
     if tokens[BLANK_TOKEN] != '<blank>' or tokens[SIL_CLASS] != 'SIL':
         raise ValueError(f"special tokens moved: tokens[:4] = {tokens[:4]}; loss.py expects "
                          f"<blank> at {BLANK_TOKEN} and SIL at {SIL_CLASS}")
-    if GP.phoneme_features.GROUP_NAMES[SIL_GROUP] != 'special':
+    if PF.GROUP_NAMES[SIL_GROUP] != 'special':
         raise ValueError(f"phoneme group {SIL_GROUP} is "
-                         f"{GP.phoneme_features.GROUP_NAMES[SIL_GROUP]!r}, loss.py expects "
+                         f"{PF.GROUP_NAMES[SIL_GROUP]!r}, loss.py expects "
                          f"'special' (the group of SIL)")
     return tokens
 
 
 def filter_paths_by_lang_group(paths_list, lang_group, exclude_langs=()):
     '''
-    Keep the files whose language belongs to `lang_group` (check_data.py's first filter), minus
+    Keep the files whose language belongs to `lang_group` ('fallback': every language), minus
     `exclude_langs` (the yaml's list of language codes, as the paths list spells them).
 
     Exclusion is for a member language whose labels are unusable in its group - Khmer in
@@ -123,13 +129,13 @@ def filter_paths_by_lang_group(paths_list, lang_group, exclude_langs=()):
     and the group would fall below `min_kept_frac`. Each excluded code must be a member of
     `lang_group` (a typo raises), and how many files it removed is printed.
     '''
-    if lang_group not in LGI.list_all_lang_groups:
-        raise ValueError(f"unknown lang_group {lang_group!r}; known: {LGI.list_all_lang_groups}")
+    if lang_group not in LS.known_groups():
+        raise ValueError(f"unknown lang_group {lang_group!r}; known: {LS.known_groups()}")
     exclude = set(exclude_langs or ())
-    strangers = sorted(code for code in exclude if LGI.lang_group_of(code) != lang_group)
+    strangers = sorted(code for code in exclude if not LS.is_member(code, lang_group))
     if strangers:
         raise ValueError(f"exclude_langs {strangers} are not members of lang_group {lang_group!r}")
-    members = [p for p in paths_list if LGI.lang_group_of(p['lang']) == lang_group]
+    members = [p for p in paths_list if LS.is_member(p['lang'], lang_group)]
     kept = [p for p in members if p['lang'] not in exclude]
     if not kept:
         raise ValueError(f"no file in the paths list belongs to lang_group {lang_group!r}"
@@ -255,6 +261,8 @@ class Segments_Collator(Dataset):
             'max_fold_frac': float(max_fold_frac), 'skip_tonal': bool(skip_tonal),
             'skip_unsegmented': bool(skip_unsegmented), 'min_kept_frac': float(min_kept_frac),
             'sample_rate': int(sample_rate), 'cache_version': CACHE_VERSION,
+            # Part of the cache key: another ZerZabar means other labels, so a new cache.
+            'g2p_version': zerzabar.__version__,
         }
         self.lang_group = self.config['lang_group']
         self.n_tokens = self.config['n_tokens']
@@ -266,7 +274,7 @@ class Segments_Collator(Dataset):
 
         # Always re-verified, cache or not: the tables can be regenerated under a cache.
         self.tokens = verify_inventory(self.lang_group, self.n_tokens, self.n_tones, self.n_phg)
-        self.n_gold_ph = int(GP.phoneme_inventory_gold.N_TOKENS)
+        self.n_gold_ph = int(PI.N_TOKENS)
 
         self.cache_dir = os.path.join(tmp_dir, 'cache')
         os.makedirs(self.cache_dir, exist_ok=True)
@@ -280,6 +288,7 @@ class Segments_Collator(Dataset):
         self.SegmentClass = SegmentClass(self.ph_seq_max, init_capacity=max(1024, len(paths_list)))
         self.all_clips_paths = {}
         self.unique_phones = set()
+        self.heteronyms_auto = {}       # language -> the setting its labels were written with
         self.total_duration = 0.0
         self.new_collator(paths_list)
         self._save_to_cache()
@@ -296,12 +305,18 @@ class Segments_Collator(Dataset):
                 tqdm(total=len(paths_list), desc=f"Reading {self.name}", leave=False) as pbar:
             # `map` keeps the input order, so the dataset order is deterministic; an exception
             # inside a worker is re-raised here.
-            for clip_i, (results, file_counts, file_examples) in enumerate(
+            for clip_i, (results, file_counts, file_examples, labelled) in enumerate(
                     executor.map(self._process_file, paths_list, range(len(paths_list)),
                                  chunksize=64)):
                 counts.update(file_counts)
                 for k, v in file_examples.items():
                     examples.setdefault(k, v)
+                if labelled is not None:
+                    lang, auto = labelled
+                    if self.heteronyms_auto.setdefault(lang, auto) != auto:
+                        raise ValueError(f"{self.name}: {lang!r} labels mix heteronyms_auto on and "
+                                         f"off, e.g. {paths_list[clip_i]['srt']} is {auto}. "
+                                         f"Relabel with p4mbfa/label_gs.py.")
                 if results:
                     self.all_clips_paths[clip_i] = paths_list[clip_i]['audio']
                 for r in results:
@@ -317,7 +332,8 @@ class Segments_Collator(Dataset):
         self._print_statistics(counts, examples, ph_lens, durations, len(paths_list))
 
     def _process_file(self, path_data, clip_i):
-        '''One file -> (kept segment tuples, skip counts, first example per skip reason).'''
+        '''One file -> (kept segment tuples, skip counts, first example per skip reason,
+        (lang, heteronyms_auto) of its labels, or None if there are none).'''
         cfg = self.config
         counts, examples, results = Counter(), {}, []
 
@@ -328,30 +344,36 @@ class Segments_Collator(Dataset):
         audio_path = path_data['audio']
         if not os.path.exists(audio_path):
             skip('file: missing audio', audio_path)
-            return results, counts, examples
+            return results, counts, examples, None
         gs_path = gs_path_of(path_data['srt'])
         if not os.path.exists(gs_path):
             skip('file: missing .gs.json', gs_path)
-            return results, counts, examples
+            return results, counts, examples, None
         with open(gs_path) as f:
             gold = json.load(f)
         lang = gold['lang']
         n_segs = len(gold['segments'])
         counts['file: read'] += 1
+        if gold.get('g2p_version') != cfg['g2p_version']:
+            raise ValueError(f"{gs_path}: labelled by ZerZabar {gold.get('g2p_version')}, installed "
+                             f"is {cfg['g2p_version']}. Relabel with p4mbfa/label_gs.py.")
+        labelled = (lang, bool(gold['heteronyms_auto']))
+        if lang == UND:
+            raise ValueError(f"{gs_path}: ZerZabar has no model for {path_data['lang']!r}, these labels "
+                             f"are guesses from the spelling. Add it to exclude_langs.")
 
-        if gold['tone_layer']:
+        if gold['tonal']:               # the tone list is filled
             if cfg['skip_tonal']:
                 skip('file: tonal (skip_tonal)', gs_path)
                 counts['segment: in skipped file'] += n_segs
-                return results, counts, examples
-            if not (gold['tonal'] and gold['n_tones'] > 0):
-                raise ValueError(f"{gs_path}: tone_layer is set but tonal={gold['tonal']} "
-                                 f"n_tones={gold['n_tones']}")
+                return results, counts, examples, labelled
+            if not gold['n_tones'] > 0:
+                raise ValueError(f"{gs_path}: tonal but n_tones={gold['n_tones']}")
         if gold['needs_word_segmentation']:
             if cfg['skip_unsegmented']:
                 skip('file: needs word segmentation (skip_unsegmented)', gs_path)
                 counts['segment: in skipped file'] += n_segs
-                return results, counts, examples
+                return results, counts, examples, labelled
             if gold['word_segmenter'] is None:
                 raise ValueError(f"{gs_path}: needs word segmentation but word_segmenter is None")
 
@@ -370,8 +392,8 @@ class Segments_Collator(Dataset):
 
             if 'gold_ph_count' not in seg:
                 raise KeyError(f"{where}: no gold_ph_count; this .gs.json predates it. Rewrite it "
-                               f"with phonemize_srt (or recompute with LGI.gold_ph_count_of).")
-            local = LGI.to_local(seg['gold_ph'], lang, seg['gold_ph_count'])
+                               f"with p4mbfa/label_gs.py.")
+            local = LS.to_local(seg['gold_ph'], lang, self.lang_group, seg['gold_ph_count'])
             if local is None:
                 raise ValueError(f"{where}: to_local returned None for lang {lang!r}")
             if local['lang_group'] != self.lang_group:
@@ -407,15 +429,15 @@ class Segments_Collator(Dataset):
             self._check_labels(where, ph, phg, seg['gold_ph'])
             tone, tone_mask, nonzero_masked = self._tone_sequence(where, gold, seg, local, n)
             if nonzero_masked:
-                counts['kept: nonzero tone in a tone_layer=False file (masked)'] += 1
-                examples.setdefault('kept: nonzero tone in a tone_layer=False file (masked)',
+                counts['kept: nonzero tone in a tonal=False file (masked)'] += 1
+                examples.setdefault('kept: nonzero tone in a tonal=False file (masked)',
                                     where)
 
             start = int(round(seg['start'] * self.sample_rate))
             end = int(round(seg['end'] * self.sample_rate))
             results.append((ph, phg, tone, tone_mask, clip_i, start, end))
             counts['segment: kept'] += 1
-        return results, counts, examples
+        return results, counts, examples, labelled
 
     def _check_labels(self, where, ph, phg, gold_ph):
         if len(phg) != len(ph) or len(gold_ph) != len(ph):
@@ -441,7 +463,7 @@ class Segments_Collator(Dataset):
         runs for every segment, masked or not, so a tone layer that does not match its phonemes
         raises either way.
 
-        With `tone_layer: False` the layer is all 0 by construction and masked, so an all-NO_TONE
+        With `tonal: False` the layer is all 0 by construction and masked, so an all-NO_TONE
         row is used and any nonzero value is only reported.
         '''
         try:
@@ -450,7 +472,7 @@ class Segments_Collator(Dataset):
             raise ValueError(f"{where}: tone layer does not line up with its phonemes: {e}") from e
         if len(tone) != n:
             raise ValueError(f"{where}: expanded tone has {len(tone)} entries, local_ph has {n}")
-        if not gold['tone_layer']:
+        if not gold['tonal']:
             return [NO_TONE] * n, False, any(t != NO_TONE for t in tone)
         if min(tone) < 0 or max(tone) >= self.n_tones:
             raise ValueError(f"{where}: tone out of range [0, {self.n_tones})")
@@ -464,15 +486,23 @@ class Segments_Collator(Dataset):
         num_frames = end_sample - start_sample
         has_error = False
         try:
-            wav, sr = torchaudio.load(audio_path, frame_offset=start_sample, num_frames=num_frames, normalize=True)
+            # `start_sample` / `num_frames` count samples at `sample_rate`; the file may have a
+            # higher rate (LibriTTS is 24 kHz), so they are scaled to it and the audio resampled.
+            with soundfile.SoundFile(audio_path) as f:
+                sr = f.samplerate
+                f.seek(min(start_sample * sr // self.sample_rate, f.frames))
+                wav = f.read(-(-num_frames * sr // self.sample_rate), dtype='float32',
+                             always_2d=True)
+            wav = torch.from_numpy(wav.T)
+            if sr > self.sample_rate:
+                wav = torchaudio.functional.resample(wav, sr, self.sample_rate)[:, :num_frames]
         except Exception as e:
             print(f"Error reading {audio_path} [{start_sample}, {end_sample}): {e}")
             wav = torch.zeros(1, num_frames)  # silence, so the segment is skipped later
             sr = self.sample_rate  # avoid raising a sample rate error
             has_error = True
-        if sr != self.sample_rate:
-            # frame_offset / num_frames were computed at `sample_rate`, so the segment is wrong.
-            raise ValueError(f"{audio_path}: sample rate {sr}, expected {self.sample_rate}")
+        if sr < self.sample_rate:       # upsampling would leave the top of the spectrum empty
+            raise ValueError(f"{audio_path}: sample rate {sr}, need at least {self.sample_rate}")
         # A segment that runs past the end of its file by more than 100 ms means the
         # timestamps and the audio disagree.
         if wav.shape[1] < num_frames - int(0.1 * self.sample_rate):
@@ -518,7 +548,7 @@ class Segments_Collator(Dataset):
         if getattr(cached, 'config', None) != self.config:
             raise ValueError(f"{self.cache_file} was built with a different config; delete it "
                              f"or pass regen_cache")
-        for key in ('SegmentClass', 'all_clips_paths', 'unique_phones', 'total_duration',
+        for key in ('SegmentClass', 'all_clips_paths', 'unique_phones', 'total_duration', 'heteronyms_auto',
                     'stats_lines'):
             setattr(self, key, getattr(cached, key))
         for line in self.stats_lines:

@@ -17,7 +17,7 @@ the same folder layout and pushed the same way.
 A release directory holds:
     model.safetensors   MbfaCNN weights only (no optimiser, no Lightning state)
     config.json         everything inference needs, so a published model loads without the
-                        training yaml or standard_g2p: architecture, frame geometry, the decoder
+                        training yaml or ZerZabar: architecture, frame geometry, the decoder
                         settings it was trained with, and its label spaces as token strings
     README.md           a model card, only if the directory has none (never overwritten)
     ckpt/<name>.ckpt    (`release` only) the training checkpoint, for `ckpt_path:` fine-tuning
@@ -25,8 +25,8 @@ A release directory holds:
 `inference.MbfaAligner.from_pretrained(dir | repo id)` loads it. The export is verified before
 anything is written: the weights load strictly into a model built from config.json.
 
-Exporting reads the label strings from standard_g2p (`standard_g2p_repo` in .local_paths.yaml),
-the same tables the training labels came from, and raises if their sizes disagree with the
+Exporting reads the label strings from ZerZabar, whose tables are identical to standard_g2p's
+(which labelled the models trained before it), and raises if their sizes disagree with the
 checkpoint's heads.
 '''
 
@@ -54,7 +54,7 @@ DECODER_KEYS = ('min_phone_frames', 'soft_phone_frames', 'soft_frame_cost', 'sil
 PROVENANCE_KEYS = ('experiment', 'note', 'data_src', 'train_limit', 'val_limit',
                    'exclude_langs', 'duration_max', 'ckpt_path', 'trunk_init_path',
                    'reset_fine_heads', 'ramp_frames', 'soft_onset_mix', 'noise_level', 'lr',
-                   'epochs')
+                   'epochs', 'g2p', 'data_langs')
 RELEASE_FILES = ('config.json', 'model.safetensors', 'README.md')
 MANIFEST = os.path.join(REPO_ROOT, 'p4mbfa', 'hf_release.yaml')
 MANIFEST_MODEL_KEYS = ('suite', 'checkpoint', 'ckpt_name', 'trained_langs', 'train_data',
@@ -63,15 +63,9 @@ MANIFEST_MODEL_KEYS = ('suite', 'checkpoint', 'ckpt_name', 'trained_langs', 'tra
 # re-scored with, not the one they were trained with, so their entries name it.
 SUITE_KEYS = {'p4mbfa': (), 'p3cupe': ('decoder_overrides',)}
 CODE_URL = 'https://github.com/tabahi/bfa_models'
-G2P_URL = 'https://github.com/tabahi/Standard-G2P'
-
-
-def _standard_g2p():
-    from local_paths import get_path
-    sys.path.append(get_path('standard_g2p_repo'))
-    from standard_g2p import gold_g2p as GP
-    from standard_g2p import lang_group_inventory as LGI
-    return GP, LGI
+# A checkpoint without `g2p` in its hyper_parameters was trained on standard_g2p labels.
+G2P_URLS = {'standard_g2p': 'https://github.com/tabahi/Standard-G2P',
+            'zerzabar': 'https://github.com/tabahi/zerzabar'}
 
 
 def build_release_config(ckpt, source_name, selection=None):
@@ -87,21 +81,26 @@ def build_release_config(ckpt, source_name, selection=None):
     if missing:
         raise KeyError(f"{source_name}: hyper_parameters lack {missing}")
 
-    GP, LGI = _standard_g2p()
+    from p4mbfa import label_space as LS
+    from zerzabar import lang_group_inventory as LGI
+    from zerzabar.ipa import TONE_VOCAB
+    from zerzabar.phoneme_features import GROUP_NAMES
     group = cfg['lang_group']
-    tokens = list(LGI.tokens(group))
-    phg_names = list(GP.phoneme_features.GROUP_NAMES)
-    tone_vocab = list(GP.TONE_VOCAB)
+    tokens = LS.tokens(group)
+    phg_names = list(GROUP_NAMES)
+    tone_vocab = list(TONE_VOCAB)
     sizes = {'n_tokens': (cfg['n_tokens'], len(tokens)), 'n_phg': (cfg['n_phg'], len(phg_names)),
              'n_tones': (cfg['n_tones'], len(tone_vocab))}
     bad = {k: v for k, v in sizes.items() if v[0] != v[1]}
     if bad:
-        raise ValueError(f"{source_name}: head sizes disagree with standard_g2p (checkpoint, "
+        raise ValueError(f"{source_name}: head sizes disagree with ZerZabar (checkpoint, "
                          f"tables): {bad}")
     if any(tokens[i] != t for t, i in SPECIAL_TOKENS.items()):
         raise ValueError(f"special tokens moved: {tokens[:4]}")
 
     exclude = list(hp.get('exclude_langs') or [])
+    # Newer checkpoints record the languages of their data; older ones trained on the whole group.
+    members = hp.get('data_langs') or [l for l in LGI.member_langs[group] if l not in exclude]
     training = {
         **{k: hp.get(k) for k in PROVENANCE_KEYS},
         'epoch': ckpt.get('epoch'),
@@ -122,7 +121,7 @@ def build_release_config(ckpt, source_name, selection=None):
             'special_tokens': SPECIAL_TOKENS,
             'phg_names': phg_names,
             'tone_vocab': tone_vocab,
-            'member_langs': [l for l in LGI.member_langs[group] if l not in exclude],
+            'member_langs': list(members),
             'gold_fingerprint': LGI.gold_fingerprint(),
         },
         'training': training,
@@ -162,15 +161,20 @@ def model_card(config, trained_langs=None, repo_id=None, ckpt_name=None):
     sel = train.get('selection')
     group = labels['lang_group']
     langs = list(trained_langs or labels['member_langs'])
-    lang_note = ("the FLEURS languages it was trained on" if trained_langs else
-                 "standard_g2p's members of the group")
+    g2p = train.get('g2p') or 'standard_g2p'            # e.g. 'zerzabar 0.1.5'
+    g2p_name = g2p.split()[0]
+    fleurs = str(train.get('data_src')).startswith('fleurs')
+    corpus = 'FLEURS' if fleurs else str(train.get('data_src')).split('_')[0]
+    hf_dataset = {'FLEURS': 'google/fleurs', 'LibriTTS': 'mythicinfinity/libritts'}.get(corpus)
+    lang_note = ("the languages it was trained on" if trained_langs or train.get('data_langs') else
+                 f"{g2p_name}'s members of the group")
     primary = sorted({l.split('-')[0] for l in langs})
     tone = ('trained on this group\'s tone layer' if group in
-            ('cjk', 'thai_khmer', 'vietnamese') else
+            ('cjk', 'thai_khmer', 'vietnamese', 'fallback') else
             'present but untrained (no language in this group has a tone layer)')
     front = "\n".join(["---", "license: agpl-3.0", "library_name: pytorch",
                        "language:", *[f"- {l}" for l in primary],
-                       "datasets:", "- google/fleurs",
+                       *(["datasets:", f"- {hf_dataset}"] if hf_dataset else []),
                        "tags:", "- forced-alignment", "- phoneme-recognition",
                        "- phoneme-segmentation", "- speech", "- multilingual", "---", ""])
     where = repo_id or "<this repo or directory>"
@@ -179,19 +183,23 @@ def model_card(config, trained_langs=None, repo_id=None, ckpt_name=None):
     example = hello if all(t in labels['tokens'] for t in hello) else labels['tokens'][4:8]
     example = json.dumps(['SIL', *example, 'SIL'], ensure_ascii=False)
 
-    training = (f"Trained on FLEURS (`{train.get('data_src')}`), experiment "
+    training = (f"Trained on {corpus} (`{train.get('data_src')}`), experiment "
                 f"`{train.get('experiment')}`, epoch {train.get('epoch')}.")
     if sel:
         training = (f"**Data:** {sel['train_data']}.  \n**Checkpoint:** experiment "
                     f"`{train.get('experiment')}`, epoch {train.get('epoch')}, selected on "
                     f"{sel['selected_on']}.  \n{sel['note']}\n\n{_metrics_table(sel['metrics'])}")
-        if any(k.startswith('val_') for k in sel['metrics']):
-            training += ("\n`val_*` are on held-out FLEURS clips but are scored against the "
+        if any(k.startswith('val_') and not k.startswith('val_wild_') for k in sel['metrics']):
+            training += (f"\n`val_*` are on held-out {corpus} clips but are scored against the "
                          "model's own alignments (there are no boundary labels outside English), "
                          "so they measure self-consistency, not boundary accuracy.\n")
+        if any(k.startswith(('wild_', 'val_wild_')) for k in sel['metrics']):
+            training += ("\n`wild_*`: WildPhonemes (Common Voice, never trained on), the share of word "
+                         "starts placed within the tolerance of the human-checked reference, in %. "
+                         "Half of the speakers picked the checkpoint, `holdout` is the other half.\n")
         if any(k.startswith('timit_') for k in sel['metrics']):
             training += ("\n`timit_*`: 400 TIMIT clips (English, never trained on). Each clip's "
-                         "text is phonemised with standard_g2p, force-aligned, and the predicted "
+                         f"text is phonemised with {g2p}, force-aligned, and the predicted "
                          "onsets are scored against TIMIT's hand-labelled phone boundaries: F1 "
                          "within 25 / 10 ms, and the mean absolute error of matched boundaries. "
                          "The clips are split in two halves: `tune` picked the checkpoint, "
@@ -217,11 +225,20 @@ reset_fine_heads: true      # new lang_group: rebuild ph_head / tone_head; false
 ```
 '''
 
+    if group == 'fallback':
+        scope = f"for every language, on the {cfg['n_tokens']} gold tokens"
+        members = "The tokens are not tied to a language, so others may align too, untested."
+        lookup = "whose `gold_ph` indexes this model's tokens"
+    else:
+        scope = f"for the **{group}** language group"
+        members = (f"{g2p_name} maps every member of the group\nonto the same tokens, so other "
+                   f"members may align too, untested.")
+        lookup = "then\n`zerzabar.lang_group_inventory.to_local`"
     return front + f'''
 # {title}
 
 A context-free CNN phoneme encoder and forced aligner (p4mbfa, the successor of CUPE / p3cupe),
-for the **{group}** language group of [standard_g2p]({G2P_URL}). Each 5 ms frame is classified
+{scope} of [{g2p_name}]({G2P_URLS[g2p_name]}). Each 5 ms frame is classified
 from at most 120 ms of audio (38.9 ms receptive field), so the model cannot learn any language's
 phonotactics. Phone boundaries come from a segmental Viterbi decoder over the known phone
 sequence, refined to sub-frame precision at the crossing of neighbouring posteriors.
@@ -232,13 +249,12 @@ sequence, refined to sub-frame precision at the crossing of neighbouring posteri
 | `phg` | gold phoneme groups, shared by every language group | {cfg['n_phg']} |
 | `tone` | tone values, shared by every language group; {tone} | {cfg['n_tones']} |
 
-Languages ({lang_note}): {", ".join(langs)}. standard_g2p maps every member of the group
-onto the same tokens, so other members may align too, untested.
+Languages ({lang_note}): {", ".join(langs)}. {members}
 
 ## Training
 
 {training}
-Labels are standard_g2p dictionary pronunciations (gold inventory `{labels['gold_fingerprint']}`),
+Labels are {g2p} dictionary pronunciations (gold inventory `{labels['gold_fingerprint']}`),
 not phonetic transcriptions of what was said.
 
 ## Usage
@@ -256,8 +272,7 @@ for seg in aligner.align(wav, phones):
 ```
 
 `aligner.encode(wav)` returns the per-frame log posteriors of all three heads.
-Text -> tokens is standard_g2p's job (`goldG2P.phonemize_sentence` then
-`lang_group_inventory.to_local`); `config.json` lists the token strings. `from_pretrained`
+Text -> tokens is ZerZabar's job (`pip install zerzabar`; `zerzabar.G2P().phonemize`, {lookup}); `config.json` lists the token strings. `from_pretrained`
 downloads only `config.json` and `model.safetensors`.
 {finetune}
 License: AGPL-3.0.

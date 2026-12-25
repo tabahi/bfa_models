@@ -1,0 +1,155 @@
+# Urdu-only fine-tune of the abjad model (mp02a). Same keys as mbfa_hp_abjad.yaml; what each setting
+# does is explained in mbfa_hp.yaml.
+#
+#   (after mbfa_hp_abjad has finished; its labels are used as they are)
+#   python p4mbfa/train_mbfa.py p4mbfa/mbfa_hp_urdu ckpt_path=<best mp02a checkpoint>
+#
+# Different from mbfa_hp_abjad.yaml: only ur; the abjad heads are kept, so no even-duration start;
+# half the learning rate; 5 epochs; one GPU.
+#
+# Every key below is required: the code reads them without defaults, so a missing key raises
+# instead of silently taking a value from somewhere else.
+
+experiment: "mu01a"
+note: "Urdu only (FLEURS ur, ~6 h), fine-tuned from the abjad model mp02a, heads kept"
+project: "mbfa"
+
+# Basic run settings.
+gpu_num: [1]            # ~2000 clips: one GPU is enough
+data_src: "fleurs"     # splits.get_splits source. Must have .gs.json files next to its .srt.json.
+epochs: 5               # Also the OneCycle length (lr peak at epoch 1.5). ~125 steps per epoch at batch
+                        # 16. The abjad runs passed their best val_loss early, and this one starts
+                        # from a trained model: more epochs mostly fit its own alignments.
+dev_run: false          # true = run only a tiny test. Use this after changing the config.
+seed: 42
+
+# Batch and memory settings.
+batch_size: 16          # Clips per GPU, padded to duration_max (20 s). Measured peak allocated,
+                        # one GPU, bf16: frame_blocks 4 -> 0.71 GB/clip (60 clips = 42.3 GB),
+                        # frame_blocks 8 -> 1.02 GB/clip (40 clips = 40.7 GB).
+accumulate_grad_batches: 1
+dataloader_n_workers: 4
+train_limit: null           # null = all files. get_splits samples a limit from ALL of fleurs (161127
+                            # train files) BEFORE the lang_group filter: 100000 kept only 62% of every
+                            # group. Keep null: no group has data to spare.
+val_limit: null             # null = all files; same caveat.
+test_limit: null            # null = all files. Read by train_mbfa.py's splits.get_splits call.
+fixed_window_batch: true
+cuda_alloc_conf: ""
+sample_rate: 16000      # Audio must already be at this rate; the collator raises otherwise.
+
+# ------------------------------------------------------------------ label spaces
+# The collator checks every one of these against ZerZabar's tables and against each .gs.json
+# header, and raises on any mismatch.
+lang_group: "abjad" # which language group's local_ph the ph_head predicts
+n_tokens: 93            # local tokens of lang_group, INCLUDING <blank> SIL noise <unk>
+exclude_langs: ["ar", "ckb", "fa", "ps", "sd"]  # every abjad language but ur
+n_tones: 22             # tone values, shared by every language (0 = no tone)
+n_phg: 15               # gold phoneme groups, shared by every language: the FIXED head
+
+# false = keep the checkpoint's ph_head and tone_head; they must match the three sizes above, or the
+# load raises.
+reset_fine_heads: false
+
+# ------------------------------------------------------------------ data filters (check_data.py)
+duration_min: 0.5       # seconds
+duration_max: 20        # seconds; ALSO the padding width. FLEURS latin keeps 94.6% at 20 s, 99.4%
+                        # at 30 s (check_data.py's value) for 1.5x the compute per clip.
+ph_seq_min: 5           # fewest local tokens a segment may have
+ph_seq_max: 320         # most local tokens; the longest segment <= 20 s has 277
+tokens_per_sec_min: 2.0
+tokens_per_sec_max: 20.0
+max_fold_frac: 0.05     # most of a segment's tokens that may have folded to <unk>
+skip_tonal: true        # no abjad language has a tone layer; nothing is skipped
+skip_unsegmented: true  # no abjad language needs word segmentation; nothing is skipped
+min_kept_frac: 0.9      # raise if fewer of the files or segments survive the filters
+regen_cache: false      # true = rebuild the collator cache even if one exists
+
+# Validation files. splits.get_splits('fleurs') returns the SAME list as train and val, so val is
+# held out of the train list instead: every Nth file, which covers every language. 0 = use the
+# splits' val list (the run raises if it overlaps train).
+
+val_max_segments: 400   # More than fleurs_dev has for ur (267), so all are used.
+
+# ------------------------------------------------------------------ audio windows
+window_size_ms: 120
+window_stride_ms: 80    # Must line up with the 5 ms frame grid.
+
+# ------------------------------------------------------------------ model (trunk = p3cupe's)
+# These must equal trunk_init_path's / ckpt_path's trunk; a mismatch raises.
+cnn_channels: 192
+embed_dim: 512
+context_kernels: [5, 3]
+frame_blocks: 4         # Per-frame depth: capacity WITHOUT widening the 38.9 ms receptive field.
+                        # 4 = p3cupe (13.8M params), 8 = 22.2M (ma01a-c; their TIMIT f1 peaked by
+                        # epoch 5-13 and then declined). 8-block checkpoints cannot load here.
+grow_frame_blocks: false # true = a checkpoint (ckpt_path or trunk_init_path) with FEWER blocks may
+                        # load; the extra blocks start as the identity, so the grown model computes
+                        # exactly what the checkpoint did. false = any block-count mismatch raises.
+ffn_mult: 4
+block_dropout: 0.3
+attn_radius: 0
+attn_heads: 8
+cnn_dropout: 0.2
+head_dropout: 0.3
+noise_level: 0.02
+
+# ------------------------------------------------------------------ loss and alignment
+# p3cupe's final recipe (pc01a) except ramp_frames (3.0 there); see mbfa_hp.yaml.
+min_phone_frames: 6
+soft_phone_frames: 10
+soft_frame_cost: 1.0
+sil_skippable: true
+boundary_bonus_weight: 30.0
+boundary_contrast_frames: 17
+boundary_flux_source: mel
+ramp_frames: 1.0
+optional_sil: true
+class_prior_norm: true
+
+group_loss_weight: 0.3  # phg head (gold_phg, cross-lingual)
+tone_loss_weight: 0.3   # tone head, over clips whose tone layer is real only. No abjad clip
+                        # has one, so this term is 0 here (train_tone_frame_frac = 0), as on latin.
+
+soft_onset_mix: 1.0     # 0 = one best alignment (hard-EM)
+soft_target_scale: 0.3  # path-score scale of the occupancy, used only when soft_onset_mix > 0
+soft_onset_ramp_k: 0.0
+soft_onset_ramp_max: 6.0
+
+# Cold-start alignment help: off, the heads are already trained.
+align_prior_epochs: 0
+align_prior_sigma: 0.03
+align_prior_strength: 1.0
+
+# ------------------------------------------------------------------ boundary probe (validation only)
+# WildPhonemes: word starts checked by people, in 14 languages (wild_probe.py). TIMIT is not used.
+# The cache holds all of them; build it once per ZerZabar version: python p4mbfa/wild_probe.py build
+probe_enabled: true
+probe_cache: "tmp/data/wild_probe_zz0.1.7.json"
+probe_langs: ["ur"]  # ZerZabar codes. Half of their clips choose the checkpoint
+                        # (val_wild_acc_25ms), the other half is val_wild_holdout_acc_25ms.
+probe_unseen_langs: []  # languages left out of the training: scored, but nothing is chosen by them
+probe_batch_size: 32
+probe_every_n_epochs: 1
+
+# ------------------------------------------------------------------ optimizer
+lr: 5e-5                # Half of a run with fresh heads; me02a and me03a (English) used it, too.
+weight_decay: 0.01
+gradient_clip_val: 1.0
+
+# ------------------------------------------------------------------ checkpoints
+ckpt_monitor: "val_wild_acc_25ms"  # % of word starts within 25 ms, the mean over probe_langs. The top 2
+ckpt_mode: "max"        # are kept, and the final. val_loss is measured against the model's own alignments.
+early_stop_metric: "val_loss"
+early_stop_mode: "min"
+patience: 3000
+
+# Where the weights come from. At most one of the two may be set.
+#   ckpt_path:        a p4mbfa checkpoint (full model; see reset_fine_heads)
+#   trunk_init_path:  any p3cupe or p4mbfa checkpoint; ONLY its trunk is loaded, all heads fresh
+# Both empty = train from random weights (raise align_prior_epochs and lr for that).
+#
+# The final checkpoint's name is known beforehand, but the best one is usually earlier: give the
+# mp02a file with the highest val_wild_acc_25ms (its name says it).
+ckpt_path: "tmp/training/p4mbfa/mp02a/m_mp02a_final_e20.pt"
+trunk_init_path: null

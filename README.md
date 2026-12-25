@@ -5,13 +5,15 @@ PyTorch models and training utilities used by
 
 | suite | what | labels |
 |---|---|---|
-| [`p4mbfa`](p4mbfa/) | **current**: multilingual phoneme encoder + forced aligner, one model per language group | [standard_g2p](https://github.com/tabahi/CharsiuG2P) local tokens (`.gs.json`) |
+| [`p4mbfa`](p4mbfa/) | **current**: multilingual phoneme encoder + forced aligner, one model per language group | [ZerZabar](https://github.com/tabahi/zerzabar) local tokens (`.gs.json`) |
 | [`p3cupe`](p3cupe/) | CUPEv3, the previous suite (European-centric ph66 labels) | BFA's ph66 phonemizer (`.ts`) |
 
 ## p4mbfa quick start
 
 ```bash
-cp .local_paths.example.yaml .local_paths.yaml        # then fill in the paths, incl. standard_g2p_repo
+pip install zerzabar==0.1.5 "transformers>=4.51"       # the G2P; transformers is for heteronyms_auto
+cp .local_paths.example.yaml .local_paths.yaml        # then fill in the paths
+python p4mbfa/label_gs.py <data_src>                  # writes the .gs.json labels
 python p4mbfa/smoke_test.py                           # CPU, no dataset
 python p4mbfa/train_mbfa.py p4mbfa/mbfa_hp_<group>    # e.g. mbfa_hp (latin), mbfa_hp_cjk, ...
 python p4mbfa/export_hf.py release                    # the models in p4mbfa/hf_release.yaml

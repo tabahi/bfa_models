@@ -1,0 +1,162 @@
+# Training configuration for mbfa-fallback: one model for the languages FLEURS and ZerZabar share, on
+# ZerZabar's 270 gold tokens instead of one language group's list. Greek, English and Urdu are left
+# out, to test it on languages it has never heard. What each setting does, and what
+# raising or lowering it changes, is explained in mbfa_hp.yaml (same keys).
+#
+#   export ZERZABAR_MODELS=/work/ZerZabar/tmp/checkpoints
+#   python p4mbfa/label_gs.py fleurs --workers 4 --devices cuda:0 cuda:1
+#   python p4mbfa/wild_probe.py build                   # done for ZerZabar 0.1.7
+#   python p4mbfa/train_mbfa.py p4mbfa/mbfa_hp_fallback [key=value ...]
+#
+# The languages are the ones in the paths lists: speech_data_manager/datasets/fluers.py keeps the 66
+# of FLEURS' 102 that ZerZabar reads well enough; exclude_langs takes 3 of them out. A language it has no model for raises.
+# The labels are the same files the group models use, so they need no labelling of their own later.
+#
+# The export matters: the abjad G2P that knows ɽ ĩ ũ (v001_abjad_s) is not on the Hub. Without it
+# label_gs.py downloads the old one, the labels say r, iː n, uː n, and nothing raises: the version
+# in the file is the same. If that happened: label_gs.py again with --redo, then regen_cache=true.
+#
+# Every key below is required: the code reads them without defaults, so a missing key raises
+# instead of silently taking a value from somewhere else.
+
+experiment: "mf01a"
+note: "mbfa-fallback: 63 FLEURS languages on the 270 gold tokens, tones included, random init; el, en-US, ur held out for zero-shot tests"
+project: "mbfa"
+
+# Basic run settings.
+gpu_num: [0, 1]
+data_src: "fleurs"     # splits.get_splits source. Must have .gs.json files next to its .srt.json.
+epochs: 8               # ~43 h: ~1700 steps per epoch (~159k clips, 5% filtered out, 88 per step) at
+                        # 11.2 s/step measured on both GPUs. ~13,700 steps, about as many as me01a
+                        # (15,700), which was best at its epoch 3 of 4. Also the OneCycle length:
+                        # the lr peaks at epoch 2.4.
+dev_run: false          # true = run only a tiny test. Use this after changing the config.
+seed: 42
+
+# Batch and memory settings.
+batch_size: 44          # Clips per GPU, padded to duration_max (20 s). ~31 GB (0.71 GB/clip).
+accumulate_grad_batches: 1
+dataloader_n_workers: 8
+train_limit: null           # null = all files.
+val_limit: null             # null = all files.
+test_limit: null            # null = all files. Read by train_mbfa.py's splits.get_splits call.
+fixed_window_batch: true
+cuda_alloc_conf: ""
+sample_rate: 16000      # Audio must already be at this rate; the collator raises otherwise.
+
+# ------------------------------------------------------------------ label spaces
+# The collator checks every one of these against ZerZabar's tables and against each .gs.json
+# header, and raises on any mismatch.
+lang_group: "fallback"  # not a group: the gold tokens, every language (label_space.py)
+n_tokens: 270           # all gold tokens, INCLUDING <blank> SIL noise <unk>
+exclude_langs: ["el", "en-US", "ur"]  # held out of train AND val, for zero-shot tests. Spelled as in the
+                        # paths list: a misspelled code removes nothing (the log prints the counts).
+n_tones: 22             # tone values, shared by every language (0 = no tone)
+n_phg: 15               # gold phoneme groups, shared by every language: the FIXED head
+
+# true = discard the heads of ckpt_path and start fresh ones. Needs ckpt_path; here there is none.
+reset_fine_heads: false
+
+# ------------------------------------------------------------------ data filters (check_data.py)
+duration_min: 0.5       # seconds
+duration_max: 20        # seconds; ALSO the padding width. FLEURS latin keeps 94.6% at 20 s, 99.4%
+                        # at 30 s (check_data.py's value) for 1.5x the compute per clip.
+ph_seq_min: 5           # fewest local tokens a segment may have
+ph_seq_max: 320         # most local tokens; the longest segment <= 20 s has 277
+tokens_per_sec_min: 2.0
+tokens_per_sec_max: 20.0
+max_fold_frac: 0.05     # most of a segment's tokens that may be <unk> (sounds outside gold)
+skip_tonal: false       # cmn, yue, vi and th have tones: they train the tone head
+skip_unsegmented: false # cmn, yue, ja and th are written without spaces; ZerZabar splits them
+min_kept_frac: 0.9      # raise if fewer of the files or segments survive the filters
+regen_cache: false      # true = rebuild the collator cache even if one exists
+
+# Validation files. splits.get_splits('fleurs') returns the SAME list as train and val, so val is
+# held out of the train list instead: every Nth file, which covers every language. 0 = use the
+# splits' val list (the run raises if it overlaps train).
+
+val_max_segments: 1320  # Spread evenly over the val list: about 20 clips per language.
+
+# ------------------------------------------------------------------ audio windows
+window_size_ms: 120
+window_stride_ms: 80    # Must line up with the 5 ms frame grid.
+
+# ------------------------------------------------------------------ model (trunk = p3cupe's)
+# These must equal trunk_init_path's / ckpt_path's trunk; a mismatch raises.
+cnn_channels: 192
+embed_dim: 512
+context_kernels: [5, 3]
+frame_blocks: 4         # Per-frame depth: capacity WITHOUT widening the 38.9 ms receptive field.
+                        # 4 = p3cupe (13.8M params), 8 = 22.2M (ma01a-c; their TIMIT f1 peaked by
+                        # epoch 5-13 and then declined). 8-block checkpoints cannot load here.
+grow_frame_blocks: false # true = a checkpoint (ckpt_path or trunk_init_path) with FEWER blocks may
+                        # load; the extra blocks start as the identity, so the grown model computes
+                        # exactly what the checkpoint did. false = any block-count mismatch raises.
+ffn_mult: 4
+block_dropout: 0.3
+attn_radius: 0
+attn_heads: 8
+cnn_dropout: 0.2
+head_dropout: 0.3
+noise_level: 0.04       # as me01a, the last run from random weights
+
+# ------------------------------------------------------------------ loss and alignment
+# p3cupe's final recipe (pc01a); see mbfa_hp.yaml.
+min_phone_frames: 6
+soft_phone_frames: 10
+soft_frame_cost: 1.0
+sil_skippable: true
+boundary_bonus_weight: 30.0
+boundary_contrast_frames: 17
+boundary_flux_source: mel
+ramp_frames: 3.0        # as ma02a and me01a, the best runs on TIMIT; the group models have 1.0
+optional_sil: true
+class_prior_norm: true
+
+group_loss_weight: 0.3  # phg head (gold_phg, cross-lingual)
+tone_loss_weight: 0.3   # tone head, over the clips of tonal languages only (cmn, yue, vi, th);
+                        # train_tone_frame_frac shows their share.
+
+soft_onset_mix: 1.0     # 0 = one best alignment (hard-EM)
+soft_target_scale: 0.3  # path-score scale of the occupancy, used only when soft_onset_mix > 0
+soft_onset_ramp_k: 0.0
+soft_onset_ramp_max: 6.0
+
+# Cold-start alignment help. Everything starts from random weights, so the first alignments are read off a random ph_head: pull them towards even
+# durations for the first epochs.
+align_prior_epochs: 2
+align_prior_sigma: 0.03
+align_prior_strength: 1.0
+
+# ------------------------------------------------------------------ boundary probe (validation only)
+# WildPhonemes: word starts checked by people, in 14 languages (wild_probe.py). TIMIT is not used.
+# The cache holds all of them; build it once per ZerZabar version: python p4mbfa/wild_probe.py build
+probe_enabled: true
+probe_cache: "tmp/data/wild_probe_zz0.1.7.json"
+probe_langs: ["ar", "es", "fr", "ja", "ko", "ru", "ta", "th", "vi", "yue", "zh"]  # ZerZabar codes. Half of their clips choose the checkpoint
+                        # (val_wild_acc_25ms), the other half is val_wild_holdout_acc_25ms.
+probe_unseen_langs: ["el", "en", "ur"]  # held out of the training: scored, but nothing is chosen by them
+probe_batch_size: 32
+probe_every_n_epochs: 1
+
+# ------------------------------------------------------------------ optimizer
+lr: 1e-4                # as ma02a and me01a
+weight_decay: 0.01
+gradient_clip_val: 1.0
+
+# ------------------------------------------------------------------ checkpoints
+ckpt_monitor: "val_wild_acc_25ms"  # % of word starts within 25 ms, the mean over probe_langs. The top 2
+ckpt_mode: "max"        # are kept, and the final. val_loss is measured against the model's own alignments.
+early_stop_metric: "val_loss"
+early_stop_mode: "min"
+patience: 3000
+
+# Where the weights come from. At most one of the two may be set.
+#   ckpt_path:        a p4mbfa checkpoint (full model; see reset_fine_heads)
+#   trunk_init_path:  any p3cupe or p4mbfa checkpoint; ONLY its trunk is loaded, all heads fresh
+# Both empty = train from random weights (raise align_prior_epochs and lr for that).
+#
+# Random, on purpose. Every other checkpoint has heard English, Greek or Urdu, which would spoil the
+# zero-shot tests. It costs nothing: ma02a (random) reached 73.3 on TIMIT, every latin run continued from it about 71.
+ckpt_path: null
+trunk_init_path: null

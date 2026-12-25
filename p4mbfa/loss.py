@@ -98,7 +98,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 NEG = -1e9
-# standard_g2p layout, identical in gold and in every language group: 0 <blank>, 1 SIL,
+# ZerZabar layout, identical in gold and in every language group: 0 <blank>, 1 SIL,
 # 2 noise, 3 <unk>. SIL's gold phoneme group is 0 ('special'), and tone 0 is 'no tone'.
 # `SegmentsCollator` asserts all three against the data, so a table change raises there.
 SIL_CLASS = 1
@@ -730,7 +730,7 @@ class PeakLoss(nn.Module):
 
     ## The tone mask
 
-    A clip whose language has no tone layer (`tone_layer: False` in the .gs.json - every
+    A clip whose language has no tones (`tonal: False` in the .gs.json - every
     language in 'latin') has tone 0 everywhere BY CONSTRUCTION, not because every phone was
     heard as toneless. Training the head towards 0 there would teach it that 0 means "this
     language", so those clips are masked out of the tone term entirely. With a batch that is
@@ -927,7 +927,7 @@ class PeakLoss(nn.Module):
                 'peak_ce_tone': loss_tone.detach(),
                 # Fraction of the batch's valid frames the tone term was taken over. 0 for
                 # every 'latin' batch; if it is 0 on a tonal language group, the data says
-                # `tone_layer: False` and the tone head is not being trained.
+                # `tonal: False` and the tone head is not being trained.
                 'tone_frame_frac': n_tone_frames / n_frames,
                 # How much of the gradient is about BOUNDARIES at all rather than phone
                 # identity. Falls as phones get longer.

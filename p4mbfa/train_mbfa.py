@@ -1,17 +1,22 @@
 '''
 Entry point.
 
-    python p4mbfa/train_mbfa.py p4mbfa/mbfa_hp [key=value ...]
+    python p4mbfa/train_mbfa.py p4mbfa/mbfa_hp [--resume] [key=value ...]
 
 Takes a YAML path without the extension. Trailing `key=value` pairs override single yaml keys
 for a sweep arm, e.g. `experiment=ma01b lang_group=cyrillic n_tokens=127 reset_fine_heads=true`;
 each value is parsed as YAML. The resolved config is what W&B records.
+
+`--resume` continues a run that stopped (same yaml, same overrides) from its `resume.ckpt`, saved
+every RESUME_EVERY steps: weights, optimiser, schedule and position. After a stop inside an epoch
+the clips are reshuffled, so that epoch repeats some and misses others. W&B shows a new run.
 '''
 
 import os
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RESUME_EVERY = 500      # optimiser steps
 
 
 def parse_overrides(args):
@@ -19,6 +24,8 @@ def parse_overrides(args):
     import yaml
     out = {}
     for a in args:
+        if a == '--resume':
+            continue
         key, sep, value = a.partition('=')
         if not sep or not key:
             raise ValueError(f"expected key=value, got {a!r}")
@@ -56,8 +63,8 @@ from local_paths import get_path                                        # noqa: 
 from p4mbfa.datamodule import MyDataModule               # noqa: E402
 from p4mbfa.SegmentsCollator import (collator_config_from_hp,           # noqa: E402
                                      filter_paths_by_lang_group, verify_inventory)
-from p4mbfa.timit_probe import TimitAlignProbe                          # noqa: E402
 from p4mbfa.trainer import ComposedModel                                # noqa: E402
+from p4mbfa.wild_probe import WildProbe                                 # noqa: E402
 
 sys.path.append(get_path('speech_data_manager_paths_manager'))
 import splits                                                           # noqa: E402
@@ -74,6 +81,29 @@ def check_weight_sources(hp):
     if hp.reset_fine_heads and not hp.ckpt_path:
         raise ValueError("reset_fine_heads: true needs ckpt_path (there is nothing to reset; "
                          "trunk_init_path and random init already start with fresh heads)")
+
+
+# Settings that may change between a run and its --resume; any other change raises, because the
+# optimiser and the OneCycle schedule in the checkpoint were made for the old values.
+RESUME_MAY_CHANGE = ('note', 'project', 'dataloader_n_workers', 'regen_cache', 'cuda_alloc_conf')
+
+
+def check_resume(hp, path, resume):
+    '''Refuse to resume from nothing, or under other settings, or to overwrite a stopped run.'''
+    if not resume:
+        if os.path.isfile(path):
+            raise FileExistsError(f"{path} is left from a run that did not finish. Add --resume to "
+                                  f"continue it, or delete the file to start again.")
+        return
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"--resume: no {path}")
+    saved = torch.load(path, map_location='cpu', weights_only=False, mmap=True)
+    old = saved['hyper_parameters']
+    changed = {k: (old.get(k), v) for k, v in vars(hp).items()
+               if k not in RESUME_MAY_CHANGE and old.get(k) != v}
+    if changed:
+        raise ValueError(f"--resume with other settings (saved, now): {changed}")
+    print(f"Resume:\tepoch {saved['epoch']}, step {saved['global_step']} from {path}")
 
 
 def load_paths(hp):
@@ -97,8 +127,11 @@ def load_paths(hp):
     return train_paths, val_paths, total_hours
 
 
-def run_training(hp):
+def run_training(hp, resume=False):
     check_weight_sources(hp)
+    resume_path = os.path.join(REPO_ROOT, "tmp", "training", "p4mbfa", hp.experiment, "resume.ckpt")
+    if not hp.dev_run:
+        check_resume(hp, resume_path, resume)
     verify_inventory(hp.lang_group, hp.n_tokens, hp.n_tones, hp.n_phg)
     train_paths, val_paths, total_hours = load_paths(hp)
 
@@ -119,16 +152,20 @@ def run_training(hp):
             save_top_k=2, mode=hp.ckpt_mode, monitor=hp.ckpt_monitor,
             every_n_epochs=1, save_on_train_epoch_end=False,
             enable_version_counter=False, save_last=True),
+        # Full state (weights, optimiser, schedule, position) for --resume. Overwritten in place.
+        ModelCheckpoint(dirpath=model_dir, filename="resume", every_n_train_steps=RESUME_EVERY,
+                        save_top_k=1, enable_version_counter=False),
         EarlyStopping(monitor=hp.early_stop_metric, patience=int(hp.patience),
                       mode=hp.early_stop_mode),
     ]
-    if hp.timit_probe_enabled:
-        callbacks.append(TimitAlignProbe(
-            cache_path=hp.timit_probe_cache, lang_group=hp.lang_group, n_tokens=hp.n_tokens,
-            batch_size=int(hp.timit_probe_batch_size),
-            every_n_epochs=int(hp.timit_probe_every_n_epochs)))
-    elif hp.ckpt_monitor.startswith('val_timit_'):
-        raise ValueError(f"ckpt_monitor {hp.ckpt_monitor!r} needs timit_probe_enabled: true")
+    if hp.probe_enabled:
+        # First in the list: ModelCheckpoint must find this epoch's score already logged.
+        callbacks.insert(0, WildProbe(
+            cache_path=hp.probe_cache, lang_group=hp.lang_group, langs=hp.probe_langs,
+            unseen_langs=hp.probe_unseen_langs, batch_size=int(hp.probe_batch_size),
+            every_n_epochs=int(hp.probe_every_n_epochs)))
+    elif hp.ckpt_monitor.startswith('val_wild_'):
+        raise ValueError(f"ckpt_monitor {hp.ckpt_monitor!r} needs probe_enabled: true")
 
     trainer = L.Trainer(
         default_root_dir=model_dir,
@@ -150,12 +187,21 @@ def run_training(hp):
     dm.load_paths_parts(train_paths=train_paths, val_paths=val_paths)
     dm.setup('fit', regen_cache=bool(hp.regen_cache), val_max_segments=int(hp.val_max_segments))
 
-    if hp.ckpt_path:
+    # Provenance, saved with the checkpoint's hyper_parameters (export_hf.py reads it).
+    auto = dm.train_collator.heteronyms_auto
+    hp.g2p = f"zerzabar {dm.train_collator.config['g2p_version']}"
+    hp.data_langs = sorted(auto)
+    hp.heteronyms_auto_langs = sorted(l for l, on in auto.items() if on)
+
+    if hp.ckpt_path and not resume:
         print("Preload:\tloading p4mbfa checkpoint", hp.ckpt_path)
         model = ComposedModel.load_from_checkpoint(hp.ckpt_path, hp=hp)
     else:
         model = ComposedModel(hp)
-        if hp.trunk_init_path:
+        model.resuming = resume
+        if resume:
+            print("Preload:\tnothing, --resume restores every weight")
+        elif hp.trunk_init_path:
             model.load_trunk(hp.trunk_init_path)
         else:
             print("Preload:\tno checkpoint, every weight is randomly initialised")
@@ -174,7 +220,7 @@ def run_training(hp):
         cfg["ms_per_frame"] = model.ms_per_frame
         cfg["receptive_field_ms"] = 1000.0 * model.model.receptive_field_samples / model.sample_rate
 
-    trainer.fit(model, datamodule=dm)
+    trainer.fit(model, datamodule=dm, ckpt_path=resume_path if resume else None)
     print("Training done")
     torch.cuda.empty_cache()
 
@@ -182,10 +228,10 @@ def run_training(hp):
         model_dir, f"m_{hp.experiment}_final_e{trainer.current_epoch}.pt")
     trainer.save_checkpoint(final_model_path, weights_only=True)
     print("Saved:", final_model_path)
-    last_ckpt_path = os.path.join(model_dir, "last.ckpt")
-    if trainer.global_rank == 0 and os.path.isfile(last_ckpt_path):
-        os.remove(last_ckpt_path)
-        print("Removed:", last_ckpt_path)
+    for path in (os.path.join(model_dir, "last.ckpt"), resume_path):
+        if trainer.global_rank == 0 and os.path.isfile(path):
+            os.remove(path)
+            print("Removed:", path)
 
 
 if __name__ == "__main__":
@@ -205,4 +251,4 @@ if __name__ == "__main__":
         print(f"override: {k}: {conf.get(k)!r} -> {v!r}")
     hp = Namespace(**{**conf, **overrides})
 
-    run_training(hp)
+    run_training(hp, resume='--resume' in sys.argv[2:])

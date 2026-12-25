@@ -78,7 +78,7 @@ regen_cache: false      # true = rebuild the collator cache even if one exists
 # splits' val list (the run raises if it overlaps train).
 
 val_max_segments: 400   # Maximum validation clips used each epoch. More = a less noisy val_loss
-                        # (it picks the checkpoint for every group but latin), slower validation.
+                        # (it does not pick the checkpoint), slower validation.
 
 # ------------------------------------------------------------------ audio windows
 window_size_ms: 120     # [inference] Audio per network window; fixes the trunk's input length,
@@ -139,7 +139,7 @@ boundary_bonus_weight: 0.0 # [inference] Nats added for STARTING a phone at a fr
                         # to spectral change (sharp, but also onto changes inside a phone, e.g.
                         # diphthongs and bursts) and the model learns less placement itself; lower
                         # = boundaries come from the posteriors alone; 0 turns the flux off. The
-                        # TIMIT probe logs `nobonus_f1_25ms` as the model's own share.
+                        # probe logs val_wild_nobonus_acc_25ms as the model's own share.
 boundary_contrast_frames: 17 # [inference] Moving average (frames, 17 = 85 ms) subtracted from
                         # the flux before scaling, so only LOCAL peaks of change count. Larger
                         # lets broad loudness changes through; smaller keeps only the sharpest
@@ -197,13 +197,16 @@ align_prior_sigma: 0.03 # Width of the band around even durations, as a fraction
 align_prior_strength: 1.0 # Multiplies the prior; the penalty is strength / sigma^2 per unit of
                         # squared deviation.
 
-# ------------------------------------------------------------------ TIMIT probe (validation only)
-# The cache is in lang_group's local tokens; build it with p4mbfa/timit_probe_prep.py. TIMIT is
-# English, so the probe exists only for 'latin'. A missing or mismatched cache raises at startup.
-timit_probe_enabled: true
-timit_probe_cache: "tmp/data/timit_probe_400_latin.json"
-timit_probe_batch_size: 16
-timit_probe_every_n_epochs: 1
+# ------------------------------------------------------------------ boundary probe (validation only)
+# WildPhonemes: word starts checked by people, in 14 languages (wild_probe.py). TIMIT is not used.
+# The cache holds all of them; build it once per ZerZabar version: python p4mbfa/wild_probe.py build
+probe_enabled: true
+probe_cache: "tmp/data/wild_probe_zz0.1.7.json"
+probe_langs: ["en", "es", "fr"]  # ZerZabar codes. Half of their clips choose the checkpoint
+                        # (val_wild_acc_25ms), the other half is val_wild_holdout_acc_25ms.
+probe_unseen_langs: []  # languages left out of the training: scored, but nothing is chosen by them
+probe_batch_size: 32
+probe_every_n_epochs: 1
 
 # ------------------------------------------------------------------ optimizer
 lr: 1e-4                # Fresh heads on a pretrained trunk; p3cupe's warm starts used 5e-5.
@@ -214,9 +217,8 @@ weight_decay: 0.01      # AdamW. Higher = smaller weights, mild regularisation.
 gradient_clip_val: 1.0  # Clips the gradient norm; guards against a bad alignment's spike.
 
 # ------------------------------------------------------------------ checkpoints
-ckpt_monitor: "val_timit_tune_f1_25ms"  # The top-2 checkpoints by this metric are kept. TIMIT
-ckpt_mode: "max"        # exists only for latin; the other groups monitor val_loss (min), which is
-                        # measured against the model's OWN alignments, so it is a weaker guide.
+ckpt_monitor: "val_wild_acc_25ms"  # % of word starts within 25 ms, the mean over probe_langs. The top 2
+ckpt_mode: "max"        # are kept, and the final. val_loss is measured against the model's own alignments.
 early_stop_metric: "val_loss"
 early_stop_mode: "min"
 patience: 3000          # Epochs without improvement before stopping; 3000 = effectively off.

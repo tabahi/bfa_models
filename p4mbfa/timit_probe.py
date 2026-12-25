@@ -1,7 +1,8 @@
 '''
-In-training TIMIT boundary probe (p3cupe's, on p4mbfa's label spaces).
+TIMIT boundary scores of a FINISHED model (p3cupe's probe, on p4mbfa's label spaces).
 
-Scores real boundary placement every validation epoch. TIMIT is validation-only. The cache is
+Not part of training: since 2026-12-25 checkpoints are chosen with wild_probe.py, and TIMIT is kept
+out of it, so that it stays an unseen English test. The cache is
 built once by `p4mbfa/timit_probe_prep.py`: the p3cupe probe's 400 clips and ground-truth
 boundaries, with the phone sequence re-phonemized into the language group's local tokens, since
 forced alignment needs the sequence in the model's own dictionary (the p3cupe cache's ph66 ids
@@ -24,15 +25,14 @@ dip 29.9, flux 37.1).
 
 ## Tune / holdout
 
-EVEN clip indices are the tuning half (`val_timit_tune_*`, which `ckpt_monitor` selects on),
-ODD clips are held out (every other `val_timit_*` key).
+EVEN clip indices are the tuning half (`tune_*`), which chose the checkpoints of the older models;
+ODD clips (every other key) were held out. A model trained with wild_probe.py has seen neither.
 '''
 
 import json
 import os
 import sys
 
-import lightning as L
 import torch
 import torch.nn.functional as F
 
@@ -243,68 +243,3 @@ def score_model(pl_module, cache, batch_size=16, tolerances=DEFAULT_TOLERANCES,
     results.update(tune['dec'].results('tune_', brief=True))
     results.update(tune['sub'].results('tune_sub_', brief=True))
     return results
-
-
-class TimitAlignProbe(L.Callback):
-    '''Scores TIMIT boundary placement at the end of every validation epoch.'''
-
-    def __init__(self, cache_path, lang_group, n_tokens, batch_size=16, every_n_epochs=1,
-                 tolerances=DEFAULT_TOLERANCES, max_clips=None):
-        super().__init__()
-        self.batch_size = batch_size
-        self.every_n_epochs = max(1, int(every_n_epochs))
-        self.tolerances = tuple(tolerances)
-        self.max_clips = max_clips
-        # Loaded and checked at construction, so a missing or mismatched cache fails before
-        # training starts rather than after the first epoch.
-        self._cache = load_cache(cache_path, lang_group, n_tokens)
-        self._prev_onsets = None
-
-    def _drift(self, trace):
-        '''How far this epoch's segmentation moved from last epoch's, on the same clips.'''
-        prev = self._prev_onsets
-        if not prev or not trace:
-            return {}
-        deltas = [abs(a - b) for k, cur in trace.items()
-                  for a, b in zip(cur, prev.get(k, ())) if len(prev.get(k, ())) == len(cur)]
-        if not deltas:
-            return {}
-        deltas.sort()
-        return {'onset_drift_frames': sum(deltas) / len(deltas),
-                'onset_drift_p95_frames': deltas[min(len(deltas) - 1, int(0.95 * len(deltas)))]}
-
-    def on_validation_epoch_end(self, trainer, pl_module):
-        if trainer.sanity_checking:
-            return
-        if (int(trainer.current_epoch) % self.every_n_epochs) != 0:
-            return
-
-        trace = {}
-        results = score_model(pl_module, self._cache, batch_size=self.batch_size,
-                              tolerances=self.tolerances, max_clips=self.max_clips,
-                              onset_trace=trace)
-        results.update(self._drift(trace))
-        self._prev_onsets = trace
-
-        # Logged on EVERY rank: `ckpt_monitor` is a val_timit_* key, and under DDP a
-        # ModelCheckpoint on a rank where the metric is missing cannot monitor it.
-        for key, value in results.items():
-            pl_module.log(f'val_timit_{key}', float(value),
-                          prog_bar=(key == f'sub_f1_{self.tolerances[1]}ms'),
-                          on_step=False, on_epoch=True, sync_dist=True)
-
-        if getattr(pl_module, 'main_node', True):
-            tol = ", ".join(f"f1@{t}={results[f'sub_f1_{t}ms']:.2f}" for t in self.tolerances)
-            print(f"[TIMIT probe] epoch {trainer.current_epoch}: sub-frame {tol}, "
-                  f"abs_err={results['sub_abs_err']:.2f} ms, "
-                  f"det={results['sub_detection_ratio']:.3f}, clips={int(results['clips'])}")
-            print(f"[TIMIT probe]   frame-grid f1@25={results['f1_25ms']:.2f} | "
-                  f"dip f1@25={results['dip_f1_25ms']:.2f} | "
-                  f"flux f1@25={results['flux_f1_25ms']:.2f} | "
-                  f"bonusflux f1@25={results['bonusflux_f1_25ms']:.2f} | "
-                  f"no-bonus f1@25={results['nobonus_f1_25ms']:.2f} | "
-                  f"tune f1@25={results['tune_f1_25ms']:.2f}")
-            if 'onset_drift_frames' in results:
-                print(f"[TIMIT probe]   alignment moved "
-                      f"{results['onset_drift_frames']:.2f} frames since last epoch "
-                      f"(p95 {results['onset_drift_p95_frames']:.2f})")

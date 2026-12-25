@@ -144,3 +144,23 @@ Gold inventory fingerprint 9438371ed6dd.
 | lang | files | h raw -> kept | `<unk>` | dropped segments |
 |---|---|---|---|---|
 | ja | 2,292 | 7.4 -> 7.0 | 0.09% | duration 59, folded <unk> 5 |
+
+
+## English: LibriTTS
+
+For `mbfa_hp_english.yaml`: `data_src: LibriTTS_all`, labelled by `label_gs.py` with ZerZabar
+0.1.5 (`heteronyms_auto` on), same filters as above (`duration_max 20`). train = train-clean-100 +
+train-clean-360 + train-other-500, val = dev-clean; no speaker is in both.
+
+| split | files | h raw -> kept | `<unk>` | dropped segments |
+|---|---|---|---|---|
+| train | 354,722 | 552.9 -> **522.5** | 0.00% | duration 6,207, too few tokens 2,883, tokens/sec 94 |
+| val | 5,736 | 9.0 -> **8.6** | 0.00% | duration 65, too few tokens 32, tokens/sec 1 |
+
+- 36 of the 208 latin tokens occur. The others' outputs in `ph_head` only ever learn "not this".
+- 5.97 M words (train and val): 97.9% from the dictionary, 1.4% read by the network. 25.8 k
+  heteronyms were chosen from their sentence, 43 kept the default reading.
+- 525 k pause marks between words became a skippable SIL (the FLEURS labels have none).
+- 11 train-clean-360 clips have no transcript and are not in the list.
+- The transcripts write "Dr." as "dr", which ZerZabar 0.1.5 still reads as "drive"; `label_gs.py` pins
+  it to "doctor" (675 words).

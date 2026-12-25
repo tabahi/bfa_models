@@ -122,13 +122,16 @@ align_prior_epochs: 2
 align_prior_sigma: 0.03
 align_prior_strength: 1.0
 
-# ------------------------------------------------------------------ TIMIT probe (validation only)
-# The cache is in lang_group's local tokens; build it with p4mbfa/timit_probe_prep.py. TIMIT is
-# English, so the probe exists only for 'latin'. A missing or mismatched cache raises at startup.
-timit_probe_enabled: false
-timit_probe_cache: "tmp/data/timit_probe_400_latin.json"
-timit_probe_batch_size: 16
-timit_probe_every_n_epochs: 1
+# ------------------------------------------------------------------ boundary probe (validation only)
+# WildPhonemes: word starts checked by people, in 14 languages (wild_probe.py). TIMIT is not used.
+# The cache holds all of them; build it once per ZerZabar version: python p4mbfa/wild_probe.py build
+probe_enabled: true
+probe_cache: "tmp/data/wild_probe_zz0.1.7.json"
+probe_langs: ["ta"]  # ZerZabar codes. Half of their clips choose the checkpoint
+                        # (val_wild_acc_25ms), the other half is val_wild_holdout_acc_25ms.
+probe_unseen_langs: []  # languages left out of the training: scored, but nothing is chosen by them
+probe_batch_size: 32
+probe_every_n_epochs: 1
 
 # ------------------------------------------------------------------ optimizer
 lr: 1e-4                # Fresh heads on a pretrained trunk; p3cupe's warm starts used 5e-5.
@@ -136,8 +139,8 @@ weight_decay: 0.01
 gradient_clip_val: 1.0
 
 # ------------------------------------------------------------------ checkpoints
-ckpt_monitor: "val_loss"  # no TIMIT probe for brahmic (TIMIT is English), so no boundary metric
-ckpt_mode: "min"
+ckpt_monitor: "val_wild_acc_25ms"  # % of word starts within 25 ms, the mean over probe_langs. The top 2
+ckpt_mode: "max"        # are kept, and the final. val_loss is measured against the model's own alignments.
 early_stop_metric: "val_loss"
 early_stop_mode: "min"
 patience: 3000

@@ -26,12 +26,12 @@ Three p3cupe checkpoints are on Hugging Face. TIMIT f1@25ms is scored with the d
 | `Tabahi/CUPE-3-mls7` | pa07a, 0 | MLS, 7 languages x 100 h (no English) | 74.79 / 74.15 |
 
 - `CUPE-3-en` is the recommended English model, the end of the soft-target lineage
-  (pa01d -> pa07a -> pa07b -> pa07c..e -> pa07f).
-- `CUPE-3-en-base` is that lineage's root (plain hard-EM targets). It scores highest, but by a
+  (pa07a -> pa07b -> pa07c..e -> pa07f).
+- `CUPE-3-en-base` is a separate run with plain hard-EM targets. It scores highest, but by a
   margin inside the noise.
-- `CUPE-3-mls7` is `CUPE-3-en-base` trained one epoch on German, Spanish, French, Italian, Dutch,
-  Polish and Portuguese. Its TIMIT scores show how much English accuracy survived, not how well
-  those seven languages align.
+- `CUPE-3-mls7` is that lineage's root, trained from random weights on German, Spanish, French,
+  Italian, Dutch, Polish and Portuguese. It never heard English: its TIMIT scores show how well it
+  transfers to English, not how well those seven languages align.
 
 Load any of them with `model.CupeExtractor("Tabahi/CUPE-3-en")` (also takes a release directory
 or a training checkpoint). They are built by `p3cupe/export_hf.py` from the entries in

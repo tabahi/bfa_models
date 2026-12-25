@@ -7,7 +7,7 @@ Covers what `dev_run: true` would cover outside the data pipeline: geometry, a t
 backward that reaches all three heads, validation, the forced-alignment readout, the checkpoint
 rules (strict reload, fine-head mismatch raising, `reset_fine_heads`, `grow_frame_blocks`,
 trunk-only init from a p3cupe checkpoint), the release path (`export_hf.py` -> `MbfaAligner` must
-reproduce the trainer exactly), and one TIMIT probe pass if the cache is present.
+reproduce the trainer exactly), and one boundary probe pass if its cache is present.
 '''
 
 import os
@@ -25,7 +25,7 @@ from p4mbfa.trainer import ComposedModel      # noqa: E402
 
 P3CUPE_TRUNK = ("tmp/training/p3cupe/pa07f/"
                 "m_pa07f_epoch=0_step=1246_val_timit_nobonus_f1_25ms=73.4052.ckpt")
-YAML = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mbfa_hp.yaml')
+YAML = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mbfa_hp_english.yaml')
 with open(YAML) as f:
     BASE = yaml.safe_load(f)
 # The real yaml, shrunk: every key the code reads is present, so a key the yaml lacks fails here.
@@ -113,23 +113,27 @@ def main():
 
     check_checkpoints(model, batch, wav_lens, n_phones)
 
-    cache = HP.timit_probe_cache
+    cache = HP.probe_cache
     if os.path.exists(cache):
-        from p4mbfa.timit_probe import load_cache, score_model
-        clips = load_cache(cache, HP.lang_group, HP.n_tokens)
-        res = score_model(model, clips[:8], batch_size=4)
-        print("TIMIT probe on an UNTRAINED model (numbers meaningless, path is what matters):")
-        for key in ('f1_25ms', 'sub_f1_25ms', 'dip_f1_25ms', 'flux_f1_25ms', 'nobonus_f1_25ms',
-                    'tune_f1_25ms', 'detection_ratio'):
+        from p4mbfa.wild_probe import WildProbe, load_cache
+        probe = WildProbe(cache, HP.lang_group, ['en'], ['es'], batch_size=4)
+        probe.clips = [c for lang in ('en', 'es') for half in ('tune', 'holdout')
+                       for c in [c for c in probe.clips if (c['lang'], c['half']) == (lang, half)][:3]]
+        res = probe.results(model)
+        print("boundary probe on an UNTRAINED model (numbers meaningless, path is what matters):")
+        for key in ('acc_25ms', 'nobonus_acc_25ms', 'holdout_acc_25ms', 'unseen_acc_25ms'):
             print(f"   {key:18s} {res[key]:.3f}")
-        assert res['clips'] > 0
+        only_en = WildProbe(cache, HP.lang_group, ['en'])
+        only_en.clips = [c for c in probe.clips if c['lang'] == 'en']
+        assert only_en.results(model)['acc_25ms'] == res['acc_25ms']
+        print("   an unseen language does not change the score that chooses the checkpoint")
         try:
-            load_cache(cache, 'cyrillic', 127)
-            raise AssertionError("a cache for another language group must raise")
+            load_cache(cache, 'cyrillic', ['en'])
+            raise AssertionError("a probe language outside the lang_group must raise")
         except ValueError:
-            print("   a cache for another language group raises")
+            print("   a probe language outside the lang_group raises")
     else:
-        print(f"(skipped the TIMIT probe: no cache at {cache})")
+        print(f"(skipped the boundary probe: no cache at {cache})")
 
     print("\nsmoke_test OK")
 

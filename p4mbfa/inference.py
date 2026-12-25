@@ -63,7 +63,7 @@ class MbfaAligner(torch.nn.Module):
         '''
         `path` is one of:
           - a directory written by `export_hf.py` (config.json + model.safetensors);
-          - a p4mbfa training checkpoint (.ckpt / .pt) - needs standard_g2p for the token strings;
+          - a p4mbfa training checkpoint (.ckpt / .pt) - needs ZerZabar for the token strings;
           - a Hugging Face repo id (e.g. "Tabahi/mbfa-latin"), downloaded with huggingface_hub.
             Only config.json and model.safetensors are fetched, not the repo's training
             checkpoint (ckpt/, for fine-tuning). `revision`: a branch, tag or commit.

@@ -15,7 +15,6 @@ from local_paths import get_path
 METADATA_DIR = get_path('metadata_base')
 
 sys.path.append(get_path('speech_data_manager_paths_manager'))
-sys.path.append(get_path('standard_g2p_repo'))
 
 
 import splits
@@ -32,15 +31,12 @@ def _resolve(path, metadata_dir):
 
 
 def check_g2p_import():
-    # importing from above dir
-    from standard_g2p.gold_g2p import (goldG2P, resolve_tag, N_TONES,
-                                        has_segmenter, require_segmenter,
-                                        UnsupportedLanguageError)
-    from standard_g2p import lang_group_inventory as LGI
+    import zerzabar
+    from zerzabar import lang_group_inventory as LGI
 
-    #G = goldG2P(device='cuda:0')        # weights are fetched once into tmp/
-    #d = G.phonemize_sentence('uma parceria', lang='pt-BR')        # stages 1 and 2
-    #t = LGI.to_local(d['gold_ph'], 'pt-BR')   
+    #G = zerzabar.G2P()        # models are fetched once from the Hub
+    #d = G.phonemize('uma parceria', 'pt-BR')
+    #t = LGI.to_local(d.gold_ph, 'pt-BR')   
 
 
     
@@ -53,7 +49,7 @@ def run():
     paths_list, total_hours, val_data = splits.get_splits('fleurs_dev')
     val_paths_list = val_data[0] if val_data else None
     
-    from standard_g2p import lang_group_inventory as LGI
+    from zerzabar import lang_group_inventory as LGI
     selected_lang_group = 'latin'
     known_lang_groups = LGI.list_all_lang_groups
     assert selected_lang_group in known_lang_groups, f"Unknown lang group {selected_lang_group}, known: {known_lang_groups}"
@@ -73,10 +69,10 @@ def run():
     n_tokens = LGI.n_tokens(selected_lang_group)
 
     # now get the numbers for gold inventory (global phonemes) for all languages
-    from standard_g2p import gold_g2p as GP
-    n_tones = GP.N_TONES
-    n_gold_ph = GP.phoneme_inventory_gold.N_TOKENS
-    n_gold_phg = GP.phoneme_features.N_GROUPS
+    from zerzabar import phoneme_features, phoneme_inventory_gold
+    from zerzabar.ipa import N_TONES as n_tones
+    n_gold_ph = phoneme_inventory_gold.N_TOKENS
+    n_gold_phg = phoneme_features.N_GROUPS
 
     # filter conditions
     min_duration = 0.5
@@ -103,10 +99,10 @@ def run():
             continue
         lang = gold_data['lang']
 
-        if skip_tonal and gold_data['tone_layer']:
+        if skip_tonal and gold_data['tonal']:
             continue
-        elif not skip_tonal and gold_data['tone_layer']:
-            assert gold_data['tonal'] and gold_data['n_tones'] > 0, f"Tone layer present but tonal={gold_data['tonal']} n_tones={gold_data['n_tones']}"
+        elif not skip_tonal and gold_data['tonal']:     # the tone list is filled
+            assert gold_data['n_tones'] > 0, f"tonal but n_tones={gold_data['n_tones']}"
 
         if skip_unsegmented and gold_data['needs_word_segmentation']:
             continue
@@ -178,7 +174,7 @@ if __name__ == "__main__":
 ''' print(gold_data)
 
 {'audio_path': '/path/to/fleurs_dev_16khz/sl_si/4926296088328531102.wav', 'lang': 'slv', 'g2p_lang': 'slv', 
-'tonal': False, 'tone_layer': False, 'needs_word_segmentation': False, 'word_segmenter': None, 
+'tonal': False, 'needs_word_segmentation': False, 'word_segmenter': None, 
 'n_tones': 22, 'n_stresses': 3, 'n_lengths': 3, 'n_gold_ph': 270, 'n_gold_phg': 15, 
 'segments': [{'start': 0.0, 'end': 9.6, 
 'text': 'tibetanski budizem sicer temelji na naukih bude vendar se ozira tudi na mahajansko pot ljubezni in številne tehnike iz indijske joge', 

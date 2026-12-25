@@ -51,6 +51,7 @@ class ComposedModel(L.LightningModule):
         super().__init__()
         self.model_ready = False
         self.main_node = True
+        self.resuming = False       # train_mbfa.py --resume: keep the checkpoint's fine heads
         self.last_epoch_time = time.time()
 
         if hp is not None:
@@ -217,7 +218,7 @@ class ComposedModel(L.LightningModule):
             state['model.' + k] = own['model.' + k]
         mine = {k: self.model.config[k] for k in FINE_HEAD_KEYS}
         theirs = {k: saved[k] for k in FINE_HEAD_KEYS}
-        if bool(self.hp.reset_fine_heads):
+        if bool(self.hp.reset_fine_heads) and not self.resuming:
             fine = tuple('model.' + p for p in FINE_HEAD_PREFIXES)
             dropped = [k for k in state if k.startswith(fine)]
             for k in dropped:

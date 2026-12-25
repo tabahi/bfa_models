@@ -12,7 +12,7 @@ The TRUNK is p3cupe's CupeCNN unchanged, so a p3cupe checkpoint's trunk loads in
 so it survives a switch of language group untouched. The two fine heads are rebuilt when the
 yaml's `reset_fine_heads` is set (see `trainer.ComposedModel.on_load_checkpoint`).
 
-## Label spaces (from standard_g2p, checked by the collator against the yaml)
+## Label spaces (from ZerZabar, checked by the collator against the yaml)
 
 Every local token list starts with the same four specials: 0 `<blank>`, 1 `SIL`, 2 `noise`,
 3 `<unk>`. `n_tokens` INCLUDES them, so `ph_head` emits exactly `n_tokens` logits and there is no

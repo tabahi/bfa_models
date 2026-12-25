@@ -1,12 +1,13 @@
 # p4mbfa
 
 A context-free CNN phoneme encoder and forced aligner for many languages: p3cupe's trunk and
-segmental aligner, trained on [standard_g2p](https://github.com/tabahi/Standard-G2P) labels with
+segmental aligner, trained on [ZerZabar](https://github.com/tabahi/zerzabar) labels with
 one **fixed** cross-lingual head and two **replaceable** per-language-group heads.
 
 ```bash
 python p4mbfa/smoke_test.py                                  # CPU, synthetic, ~1 min
-python p4mbfa/train_mbfa.py p4mbfa/mbfa_hp_<group> [key=value ...]
+python p4mbfa/label_gs.py <data_src> [--workers 4]           # .gs.json labels, with ZerZabar
+python p4mbfa/train_mbfa.py p4mbfa/mbfa_hp_<group> [key=value ...]   # --resume continues a stopped run
 python p4mbfa/export_hf.py export <checkpoint> <out_dir>     # one release: safetensors + config.json
 python p4mbfa/export_hf.py release                           # every model in hf_release.yaml
 python p4mbfa/export_hf.py push [--dry-run] [--only NAME]    # upload them to the Hugging Face Hub
@@ -27,8 +28,8 @@ segs = aligner.align(wav, ["SIL", "h", "ɛ", "l", "o", "SIL"])   # local tokens 
 out = aligner.encode(wav)                            # log posteriors: out['ph'|'phg'|'tone']
 ```
 
-Tokens come from text through standard_g2p (`goldG2P.phonemize_sentence`, then
-`lang_group_inventory.to_local`); `config.json` lists each group's token strings. `MbfaAligner`
+Tokens come from text through ZerZabar (`zerzabar.G2P().phonemize`, then
+`zerzabar.lang_group_inventory.to_local`); `config.json` lists each group's token strings. `MbfaAligner`
 runs `clip.py` - the same windowing, stitching, onset-bonus flux and alignment readout training
 and validation use - with the decoder settings stored in `config.json`, and `smoke_test.py`
 asserts it reproduces the trainer exactly. `model.MbfaExtractor` is the per-window network alone,
@@ -79,18 +80,34 @@ with a log-mel onset bonus), as p3cupe's peak loss: a hat target per phone, cros
 boundary, so boundaries are read at sub-frame precision from the posterior crossing. Token
 indices 0-3 are `<blank> SIL noise <unk>` in every group; `<blank>` is never a target.
 
+## Choosing checkpoints
+
+After every epoch `wild_probe.py` aligns WildPhonemes (Common Voice, 14 languages, word edges checked
+by people) and scores the word starts within 25 ms. Half of the speakers choose the checkpoint
+(`val_wild_acc_25ms`, the mean over the yaml's `probe_langs`); report the other half
+(`val_wild_holdout_acc_25ms`). Languages held out of the training go into `probe_unseen_langs`: they
+are scored, but choose nothing. An untrained model scores ~7; mbfa-latin, mbfa-cjk and mbfa-cyrillic 59-71. TIMIT is not
+used, so it stays an unseen English test. The models published before 2026-12-25 were chosen by
+TIMIT (latin) or `val_loss`.
+
 ## Language groups
 
 One yaml per group. A new group starts from a trained checkpoint with `reset_fine_heads: true`:
 the trunk and `phg_head` are kept, `ph_head` and `tone_head` are rebuilt for the yaml's
 `lang_group` / `n_tokens` / `n_tones`.
 
+The published models were trained on standard_g2p labels, before ZerZabar replaced it. The token
+lists of the two are identical, so those checkpoints still load and can be fine-tuned.
+
 | yaml | group | tokens | fleurs train h (kept) | tone head | notes |
 |---|---|---|---|---|---|
-| `mbfa_hp.yaml` | latin | 208 | 273.5 | masked | TIMIT probe (English) selects checkpoints |
+| `mbfa_hp.yaml` | latin | 208 | 273.5 | masked | |
+| `mbfa_hp_english.yaml` | latin (English only) | 208 | LibriTTS, see [data.md](data.md#english-libritts) | masked | ZerZabar labels, random init |
 | `mbfa_hp_cyrillic.yaml` | cyrillic | 127 | 65.1 | masked | includes `hr` (standard_g2p puts hbs here) |
 | `mbfa_hp_other_alphabetic.yaml` | other_alphabetic | 104 | 39.8 | masked | |
-| `mbfa_hp_abjad.yaml` | abjad | 90 | 38.2 | masked | |
+| `mbfa_hp_abjad.yaml` | abjad | 93 | 38.2 | masked | |
+| `mbfa_hp_urdu.yaml` | abjad (Urdu only) | 93 | 6.3 | masked | fine-tune of the abjad model, heads kept |
+| `mbfa_hp_fallback.yaml` | none: all of gold (`lang_group: "fallback"`) | 270 | | trained | 63 languages; `el`, `en-US`, `ur` held out for zero-shot tests |
 | `mbfa_hp_brahmic.yaml` | brahmic | 96 | 16.8 | masked | |
 | `mbfa_hp_cjk.yaml` | cjk | 54 | 14.9 | trained | segmented (cmn longest match, yue pycantonese) |
 | `mbfa_hp_vietnamese.yaml` | vietnamese | 45 | 8.7 | trained | |
@@ -106,6 +123,8 @@ numbers are in [data.md](data.md).
 |---|---|
 | `train_mbfa.py` | entry point; refuses ambiguous weight sources (`ckpt_path` vs `trunk_init_path`) |
 | `mbfa_hp*.yaml` | every setting; no key has a code default, so a missing key raises |
+| `label_space.py` | the `ph_head`'s token list: a language group's, or gold (`fallback`) |
+| `label_gs.py` | transcripts -> `.gs.json` with ZerZabar; SIL at pause marks |
 | `SegmentsCollator.py` | `.gs.json` -> `LGI.to_local` -> segments; tone aligned with `gold_ph_count` + `LGI.expand`; filters counted, contract breaks raise |
 | `datamodule.py` | Lightning datamodule; train/val overlap raises |
 | `model.py` | `MbfaCNN` (trunk + 3 heads), `MbfaExtractor` |
@@ -116,7 +135,8 @@ numbers are in [data.md](data.md).
 | `export_hf.py` | training checkpoint -> `model.safetensors` + `config.json` + model card; `release` / `push` for the Hub |
 | `hf_release.yaml` | the published models: source checkpoint, why it was chosen, metrics, Hub name |
 | `windowing.py` | slice + stitch (unchanged from p3cupe) |
-| `timit_probe.py` / `timit_probe_prep.py` | per-epoch TIMIT boundary f1 (latin only) and its cache builder |
+| `wild_probe.py` | the boundary score after every epoch, on WildPhonemes (14 languages); chooses the checkpoints. `build` its cache, `score` a checkpoint |
+| `timit_probe.py` / `timit_probe_prep.py` | TIMIT boundary f1 of a finished model and its cache builder. Not used in training |
 | `check_data.py` / `sample_gs.gs.json` | the data exploration the collator reproduces, and one `.gs.json` |
 
 ## Checkpoint rules
@@ -133,6 +153,8 @@ Trunk shapes must otherwise match exactly; regularisation (dropouts, noise) come
 ## Data
 
 Paths come from `splits.get_splits(data_src, train_limit, val_limit)` (your own path manager,
-see the root README). Each `.srt.json` needs a `.gs.json` beside it, written by standard_g2p's
-`phonemize_srt`. Keep `train_limit` / `val_limit` null: `get_splits` samples them from all of
+see the root README). Each `.srt.json` needs a `.gs.json` beside it, written by `label_gs.py`.
+The labels carry the ZerZabar version, and so does the collator's cache key: after an upgrade the
+collator refuses the old labels until `label_gs.py` has rewritten them. Audio above 16 kHz is
+resampled when it is loaded. Keep `train_limit` / `val_limit` null: `get_splits` samples them from all of
 fleurs BEFORE the language-group filter, so a limit removes the same fraction of every group.

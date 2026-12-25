@@ -17,7 +17,8 @@
 #             Never publish a checkpoint trained without noise; among the rest, the one trained
 #             with the MOST noise (noise_level) wins, ranked on validation within that level. One
 #             latin model is kept as the best-on-TIMIT benchmark regardless of noise.
-#   latin   - TIMIT boundary f1@25ms, the only real boundary benchmark (tune half selects).
+#   latin   - TIMIT boundary f1@25ms (tune half selects). Runs after 2026-12-25 are chosen by
+#             val_wild_acc_25ms instead (wild_probe.py), in every group.
 #             mbfa-latin: the best checkpoint at the highest noise (0.05): ma04a e6, 71.22 tune
 #             (ma04a e9 71.21, ma02c e9 71.18, ma02b e5 70.85; all within ~0.1 on holdout).
 #             mbfa-latin-benchmark: the best TIMIT of every latin run, ma02a e8 at noise 0.02.
@@ -68,6 +69,26 @@ models:
       The benchmark latin model: the best TIMIT score of every latin run, for comparisons on clean
       speech. Trained from random weights at noise 0.02; for real recordings prefer mbfa-latin
       (noise 0.05).
+
+  mbfa-english:
+    suite: p4mbfa
+    checkpoint: tmp/training/p4mbfa/abl_clean2h/m_abl_clean2h_epoch=4_step=1380_val_timit_tune_f1_25ms=74.8707.ckpt
+    ckpt_name: english_libritts9h_clean2h_e4_timit_f1_25ms=74.87.ckpt
+    trained_langs: [en]
+    train_data: "LibriTTS train-clean-100, a random 9.1 h of clips up to 8 s, training noise_level 0.05 (~26 dB SNR)"
+    selected_on: "TIMIT f1@25ms on the tune half of the 400-clip probe, best epoch of its run"
+    metrics:
+      timit_f1_25ms_tune: 74.87
+      timit_f1_25ms_holdout: 75.19
+      timit_f1_25ms_nobonus_holdout: 73.45
+      timit_f1_10ms_holdout: 57.61
+      timit_abs_err_ms_holdout: 14.73
+    note: >-
+      The English-only latin model, trained from random weights. With BFA 2.3 at its default decoder
+      settings it scores F1@25ms 78.1 on the full TIMIT TEST set (mbfa-latin-benchmark: 75.6) and
+      75.2 on the Buckeye speakers s27, s38, s39 and s40 (71.7). It was picked from several training
+      runs after comparing them on these same test sets, so expect slightly lower scores on new
+      data. A run on all 522 h of LibriTTS and two short fine-tunes scored lower.
 
   mbfa-latin-noEnglish:
     suite: p4mbfa

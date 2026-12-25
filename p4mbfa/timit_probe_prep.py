@@ -8,15 +8,16 @@ hand-labelled boundaries, so it needs the sequence in the model's own dictionary
 (`tmp/data/timit_probe_400.json`, built by `utils/timit_probe_prep.py`) carries ph66 ids, which
 mean nothing to a p4mbfa head. Its clips, audio paths, text and ground-truth `boundaries_ms` are
 reused as they are; only the phone sequence is regenerated, once, with the same G2P that labelled
-the training data (standard_g2p stage 1-2, then `LGI.to_local` stage 3), and frozen here.
+the training data (`label_gs.phonemize`, then `label_space.to_local`), and frozen here. The file name
+carries the ZerZabar version: scores from caches of different versions are not comparable.
 
-TIMIT is English, so this only makes sense for the language group that contains `en` ('latin').
-Any other group raises.
+TIMIT is English, so this only makes sense for a label space that holds `en`: 'latin', or 'fallback'
+(all 270 gold tokens). Any other group raises.
 
 The output is a dict, not a bare list, so the probe can check it was built for the model it is
 scoring:
 
-    {"lang": "en", "lang_group": "latin", "n_tokens": 208, "gold_fingerprint": "...",
+    {"lang": "en", "lang_group": "latin", "n_tokens": 208, "g2p_version": "0.1.5", "gold_fingerprint": "...",
      "source_cache": "...", "clips": [{"clip_id", "audio", "start", "end", "duration", "text",
                                        "local_ph", "gold_phg", "n_folded", "boundaries_ms"}]}
 '''
@@ -28,38 +29,38 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
-from local_paths import get_path  # noqa: E402
+import zerzabar                                                 # noqa: E402
+from zerzabar import lang_group_inventory as LGI                # noqa: E402
 
-sys.path.append(get_path('standard_g2p_repo'))
+from p4mbfa import label_space as LS                            # noqa: E402
+from p4mbfa.label_gs import make_g2p, phonemize, split_words    # noqa: E402
 
 LANG = 'en'
 DEFAULT_SRC = "tmp/data/timit_probe_400.json"     # the p3cupe ph66 cache; its OUTPUT is
-                                                  # tmp/data/timit_probe_400_<group>.json
+                                                  # tmp/data/timit_probe_400_<group>_zz<version>.json
 
 
 def default_out(lang_group):
-    return f"tmp/data/timit_probe_400_{lang_group}.json"
+    return f"tmp/data/timit_probe_400_{lang_group}_zz{zerzabar.__version__}.json"
 
 
-def build_cache(lang_group='latin', src_path=DEFAULT_SRC, out_path=None, device='cuda:0'):
-    from standard_g2p import lang_group_inventory as LGI
-    from standard_g2p.gold_g2p import goldG2P
-
-    if LGI.lang_group_of(LANG) != lang_group:
+def build_cache(lang_group='latin', src_path=DEFAULT_SRC, out_path=None, device='auto'):
+    if not LS.is_member(LANG, lang_group):
         raise ValueError(f"TIMIT is {LANG!r}, which is in lang_group "
                          f"{LGI.lang_group_of(LANG)!r}, not {lang_group!r}")
     out_path = out_path or default_out(lang_group)
     with open(src_path) as f:
         src = json.load(f)
 
-    G = goldG2P(device=device)
-    n_tokens = int(LGI.n_tokens(lang_group))
+    g2p = make_g2p(device)
+    tokens = LS.tokens(lang_group)
+    n_tokens = len(tokens)
     clips, fingerprint = [], None
     for entry in src:
-        d = G.phonemize_sentence(entry['text'], lang=LANG)
+        d = phonemize(g2p, split_words(g2p, entry['text'], LANG), LANG)
         if d['gold_unmapped']:
             raise ValueError(f"{entry['clip_id']}: unmapped phonemes {d['gold_unmapped']}")
-        t = LGI.to_local(d['gold_ph'], LANG)
+        t = LS.to_local(d['gold_ph'], LANG, lang_group)
         if t['lang_group'] != lang_group or t['n_local_ph'] != n_tokens:
             raise ValueError(f"{entry['clip_id']}: to_local gave {t['lang_group']} / "
                              f"{t['n_local_ph']}, expected {lang_group} / {n_tokens}")
@@ -83,6 +84,7 @@ def build_cache(lang_group='latin', src_path=DEFAULT_SRC, out_path=None, device=
         })
 
     out = {'lang': LANG, 'lang_group': lang_group, 'n_tokens': n_tokens,
+           'g2p_version': zerzabar.__version__,
            'gold_fingerprint': fingerprint, 'source_cache': src_path, 'clips': clips}
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, 'w') as f:
@@ -95,7 +97,7 @@ def build_cache(lang_group='latin', src_path=DEFAULT_SRC, out_path=None, device=
     print(f"  {n_bnd} ground-truth boundaries, {n_ph} {lang_group} tokens "
           f"(ratio {n_ph / max(n_bnd, 1):.3f}), {n_fold} folded to <unk>")
     ex = clips[0]
-    print(f"  e.g. {ex['text']!r} -> {LGI.decode(ex['local_ph'], LANG)}")
+    print(f"  e.g. {ex['text']!r} -> {[tokens[i] for i in ex['local_ph']]}")
     return out
 
 
