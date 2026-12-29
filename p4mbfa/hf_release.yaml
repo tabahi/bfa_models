@@ -9,6 +9,8 @@
 # (written only if absent, so hand edits survive a rebuild) and ckpt/<ckpt_name>, the training
 # checkpoint renamed, for fine-tuning with train_mbfa.py (`ckpt_path:`).
 #
+# data_use (optional): what trained, tuned and evaluated the model, a table in its card. `not_used` may be
+# left out: name TIMIT and Buckeye there (always both) only for models that support English.
 # trained_langs: the FLEURS languages in the training data (data.md); the model card's language
 # tags. standard_g2p's group has more members (config.json labels.member_langs).
 #
@@ -19,8 +21,8 @@
 #             latin model is kept as the best-on-TIMIT benchmark regardless of noise.
 #   latin   - TIMIT boundary f1@25ms (tune half selects). Runs after 2026-12-25 are chosen by
 #             val_wild_acc_25ms instead (wild_probe.py), in every group.
-#             mbfa-latin: the best checkpoint at the highest noise (0.05): ma04a e6, 71.22 tune
-#             (ma04a e9 71.21, ma02c e9 71.18, ma02b e5 70.85; all within ~0.1 on holdout).
+#             mbfa-latin, -english, -abjad, -urdu, -fallback (2026-12-29) are the runs chosen that way. The models
+#             they replaced: tmp/training/selected_models_old/mbfa-latin_ma04a, mbfa-abjad_mp01a, mbfa-english_abl_clean2h.
 #             mbfa-latin-benchmark: the best TIMIT of every latin run, ma02a e8 at noise 0.02.
 #   others  - FLEURS val_loss, measured against the model's own alignments (no boundary labels
 #             outside English), so a weaker guide; the frame accuracies are reported next to it.
@@ -36,21 +38,51 @@ namespace: Tabahi
 models:
   mbfa-latin:
     suite: p4mbfa
-    checkpoint: tmp/training/p4mbfa/ma04a/m_ma04a_epoch=6_step=6846_val_timit_tune_f1_25ms=71.2195.ckpt
-    ckpt_name: latin_fleurs273h_ma04a_e6_timit_f1_25ms=71.22.ckpt
+    checkpoint: tmp/training/p4mbfa/ma06a/m_ma06a_epoch=1_step=1954_val_wild_acc_25ms=62.1075.ckpt
+    ckpt_name: latin_fleurs273h_ma06a_e1_wild_acc_25ms=62.11.ckpt
     trained_langs: [af, az, bs, ca, cs, cy, da, de, en-US, es-419, et, fi, fil, fr, ga, gl, hu, id, is, it, lb, lt, mi, ms, mt, nb, nl, pl, pt-BR, ro, sk, sl, sv, sw, tr, uz]
-    train_data: "FLEURS latin, all 273.5 h, training noise_level 0.05 (~26 dB SNR)"
-    selected_on: "TIMIT f1@25ms on the tune half of the 400-clip probe, best of the noise-0.05 latin runs"
+    train_data: "FLEURS latin, all 273.2 h, training noise_level 0.05 (~26 dB SNR)"
+    selected_on: "WildPhonemes word starts within 25 ms, tune half (en, es, fr), best of 4 epochs"
+    data_use:
+      train: "FLEURS train split, 36 Latin-script languages including English, 273.2 h. Starts from the trunk of `mbfa-fallback` (FLEURS, 63 languages, without English)."
+      tune: "WildPhonemes (Common Voice recordings, word edges corrected by people), tune half of the speakers: English, Spanish, French."
+      evaluate: "WildPhonemes: the other half of the speakers (`holdout`). TIMIT: 400 test clips, scored once, after the checkpoint was chosen."
+      not_used: "The TIMIT and Buckeye datasets were not used to train this model or to tune it (choose its checkpoint)."
     metrics:
-      timit_f1_25ms_tune: 71.22
-      timit_f1_25ms_holdout: 71.70
-      timit_f1_25ms_nobonus_holdout: 65.21
-      timit_f1_10ms_holdout: 53.99
-      timit_abs_err_ms_holdout: 16.13
+      wild_acc_25ms_tune: 62.11
+      wild_acc_25ms_holdout: 61.03
+      timit_f1_25ms: 72.84
+      timit_f1_10ms: 54.41
+      timit_abs_err_ms: 15.69
     note: >-
-      The recommended latin model: trained with the most noise of any latin run (0.05), for real
-      recordings. Continued from ma02a's final epoch (ramp_frames 1.0). TIMIT is clean speech, so
-      it scores lower there than mbfa-latin-benchmark (72.93 holdout), which trained at noise 0.02.
+      The recommended latin model. Trunk and phg_head from mbfa-fallback, ph_head and tone_head trained fresh.
+      It replaces ma04a epoch 6, which scores 59.38 (wild holdout) and 71.72 (TIMIT F1@25ms) on the same clips.
+
+  mbfa-fallback:
+    suite: p4mbfa
+    checkpoint: tmp/training/p4mbfa/mf01a/m_mf01a_epoch=4_step=8515_val_wild_acc_25ms=59.4050.ckpt
+    ckpt_name: fallback_fleurs480h_mf01a_e4_wild_acc_25ms=59.41.ckpt
+    trained_langs: [af, am, ar, as, az, be, bg, bs, ca, cmn, cs, cy, da, de, es-419, et, fa, fi, fil, fr, ga, gl, hi, hr, hu, hy, id, is, it, ja, ka, kk, ko, lb, lt, mi, mk, mr, ms, mt, nb, ne, nl, or, pl, ps, pt-BR, ro, ru, sd, sk, sl, sr, sv, sw, ta, te, th, tr, uk, uz, vi, yue]
+    train_data: "FLEURS, 63 languages, 480 h, training noise_level 0.04 (~28 dB SNR)"
+    selected_on: "WildPhonemes word starts within 25 ms, tune half (the mean over ar, es, fr, ja, ko, ru, ta, th, vi, yue, zh), best of 8 epochs"
+    data_use:
+      train: "FLEURS train split, 63 languages, 480 h, from random weights. No English, Greek or Urdu recordings."
+      tune: "WildPhonemes (Common Voice recordings, word edges corrected by people), tune half of the speakers, 11 languages: ar, es, fr, ja, ko, ru, ta, th, vi, yue, zh. No English, Greek or Urdu."
+      evaluate: "WildPhonemes: the other half of the speakers in those 11 languages (`holdout`), and all clips of English, Greek and Urdu (`unseen`). TIMIT: 400 test clips, scored once, after the checkpoint was chosen."
+      not_used: "The TIMIT and Buckeye datasets were not used to train this model or to tune it (choose its checkpoint). English, Greek and Urdu had no part in either, so their scores are for languages the model never heard."
+    metrics:
+      wild_acc_25ms_tune: 59.41
+      wild_acc_25ms_holdout: 58.64
+      wild_acc_25ms_unseen_el: 59.38
+      wild_acc_25ms_unseen_en: 55.22
+      wild_acc_25ms_unseen_ur: 64.98
+      timit_f1_25ms: 71.88
+      timit_f1_10ms: 53.63
+      timit_abs_err_ms: 16.14
+    note: >-
+      One model for many languages, trained from random weights. Greek, English and Urdu were left out of the training to test it on
+      languages it never heard: the `unseen` rows are all of their clips, and its TIMIT scores are zero-shot too.
+
 
   mbfa-latin-benchmark:
     suite: p4mbfa
@@ -72,23 +104,26 @@ models:
 
   mbfa-english:
     suite: p4mbfa
-    checkpoint: tmp/training/p4mbfa/abl_clean2h/m_abl_clean2h_epoch=4_step=1380_val_timit_tune_f1_25ms=74.8707.ckpt
-    ckpt_name: english_libritts9h_clean2h_e4_timit_f1_25ms=74.87.ckpt
+    checkpoint: tmp/training/p4mbfa/me04a/m_me04a_epoch=3_step=1104_val_wild_acc_25ms=63.4783.ckpt
+    ckpt_name: english_libritts9h_me04a_e3_wild_acc_25ms=63.48.ckpt
     trained_langs: [en]
     train_data: "LibriTTS train-clean-100, a random 9.1 h of clips up to 8 s, training noise_level 0.05 (~26 dB SNR)"
-    selected_on: "TIMIT f1@25ms on the tune half of the 400-clip probe, best epoch of its run"
+    selected_on: "WildPhonemes word starts within 25 ms, tune half (en), best of 10 epochs"
+    data_use:
+      train: "LibriTTS train-clean-100, a random 9.1 h, English only. Starts from the trunk of `mbfa-fallback` (FLEURS, 63 languages, without English)."
+      tune: "WildPhonemes (Common Voice recordings, word edges corrected by people), tune half of the speakers: English, 48 clips."
+      evaluate: "WildPhonemes: the other half of the English speakers, 47 clips (`holdout`). TIMIT: 400 test clips, scored once, after the checkpoint was chosen."
+      not_used: "The TIMIT and Buckeye datasets were not used to train this model or to tune it (choose its checkpoint)."
     metrics:
-      timit_f1_25ms_tune: 74.87
-      timit_f1_25ms_holdout: 75.19
-      timit_f1_25ms_nobonus_holdout: 73.45
-      timit_f1_10ms_holdout: 57.61
-      timit_abs_err_ms_holdout: 14.73
+      wild_acc_25ms_tune: 63.48
+      wild_acc_25ms_holdout: 58.79
+      timit_f1_25ms: 74.55
+      timit_f1_10ms: 55.76
+      timit_abs_err_ms: 15.02
     note: >-
-      The English-only latin model, trained from random weights. With BFA 2.3 at its default decoder
-      settings it scores F1@25ms 78.1 on the full TIMIT TEST set (mbfa-latin-benchmark: 75.6) and
-      75.2 on the Buckeye speakers s27, s38, s39 and s40 (71.7). It was picked from several training
-      runs after comparing them on these same test sets, so expect slightly lower scores on new
-      data. A run on all 522 h of LibriTTS and two short fine-tunes scored lower.
+      The English-only latin model. Trunk and phg_head from mbfa-fallback, ph_head and tone_head trained fresh.
+      On the same clips mbfa-latin scores 57.51 (wild holdout) and 72.84 (TIMIT F1@25ms). The WildPhonemes
+      difference is too small to be certain on 47 clips (95% interval -1.8 to +4.7).
 
   mbfa-latin-noEnglish:
     suite: p4mbfa
@@ -157,16 +192,42 @@ models:
   # checkpoint; val_loss rises after it in every run (the final epochs are 0.04-0.25 worse).
   mbfa-abjad:
     suite: p4mbfa
-    checkpoint: tmp/training/p4mbfa/mp01a/m_mp01a_epoch=5_step=2196_val_loss=2.8549.ckpt
-    ckpt_name: abjad_fleurs38h_mp01a_e5_val_loss=2.855.ckpt
-    trained_langs: [ar, ckb, fa, sd, ur]
-    train_data: "FLEURS abjad, all 38.2 h, training noise_level 0.02"
-    selected_on: "FLEURS val_loss (best of 20 epochs; final epoch 2.988)"
+    checkpoint: tmp/training/p4mbfa/mp02a/m_mp02a_epoch=4_step=1765_val_wild_acc_25ms=59.7069.ckpt
+    ckpt_name: abjad_fleurs37h_mp02a_e4_wild_acc_25ms=59.71.ckpt
+    trained_langs: [ar, fa, ps, sd, ur]
+    train_data: "FLEURS abjad without Central Kurdish (ckb), 36.8 h, training noise_level 0.02"
+    selected_on: "WildPhonemes word starts within 25 ms, tune half (ar, ur), best of 20 epochs"
+    data_use:
+      train: "FLEURS train split, Arabic, Persian, Pashto, Sindhi and Urdu, 36.8 h. Starts from the trunk of an earlier latin model (`ma02a`, final epoch; FLEURS, Latin-script languages)."
+      tune: "WildPhonemes (Common Voice recordings, word edges corrected by people), tune half of the speakers: Arabic, Urdu."
+      evaluate: "WildPhonemes: the other half of the speakers (`holdout`). Urdu is in the training and tuning data, so its score is not for an unseen language (for that, see `mbfa-fallback`)."
     metrics:
-      val_loss: 2.8549
-      val_frame_acc: 0.4126
-      val_frame_acc_groups: 0.5149
-    note: "Trunk and phg_head from latin ma02a (final epoch), ph_head and tone_head trained fresh."
+      wild_acc_25ms_tune: 59.71
+      wild_acc_25ms_holdout: 59.21
+      wild_acc_25ms_holdout_ar: 52.17
+      wild_acc_25ms_holdout_ur: 66.26
+    note: >-
+      93 tokens, needs ZerZabar 0.1.7 or newer: earlier versions have a 90-token abjad list. Trunk and phg_head from latin
+      ma02a (final epoch), ph_head and tone_head trained fresh. It replaces mp01a epoch 5 (90 tokens), which also trained on Central Kurdish.
+
+  mbfa-urdu:
+    suite: p4mbfa
+    checkpoint: tmp/training/p4mbfa/mu01a/m_mu01a_epoch=2_step=372_val_wild_acc_25ms=67.3077.ckpt
+    ckpt_name: urdu_fleurs6h_mu01a_e2_wild_acc_25ms=67.31.ckpt
+    trained_langs: [ur]
+    train_data: "FLEURS Urdu, 6.3 h, training noise_level 0.02"
+    selected_on: "WildPhonemes word starts within 25 ms, tune half (ur), best of 5 epochs"
+    data_use:
+      train: "FLEURS train split, Urdu, 6.3 h. Starts from `mbfa-abjad` (FLEURS: Arabic, Persian, Pashto, Sindhi, Urdu)."
+      tune: "WildPhonemes (Common Voice recordings, word edges corrected by people), tune half of the speakers: Urdu."
+      evaluate: "WildPhonemes: the other half of the speakers (`holdout`). Urdu is in the training and tuning data, so its score is not for an unseen language (for that, see `mbfa-fallback`)."
+    metrics:
+      wild_acc_25ms_tune: 67.31
+      wild_acc_25ms_holdout: 67.33
+    note: >-
+      mbfa-abjad fine-tuned on Urdu alone, all heads kept, 93 tokens (needs ZerZabar 0.1.7 or newer). On the same Urdu holdout clips
+      mbfa-abjad scores 67.18, so the two are equal in this test.
+
 
   mbfa-brahmic:
     suite: p4mbfa

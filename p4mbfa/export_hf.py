@@ -62,6 +62,9 @@ MANIFEST_MODEL_KEYS = ('suite', 'checkpoint', 'ckpt_name', 'trained_langs', 'tra
 # Keys only one suite takes. p3cupe checkpoints are published with the decoder they were
 # re-scored with, not the one they were trained with, so their entries name it.
 SUITE_KEYS = {'p4mbfa': (), 'p3cupe': ('decoder_overrides',)}
+# Optional: which data trained, tuned and evaluated the model, for the card's table of the same
+# name. Each is one line of markdown.
+DATA_USE_KEYS = ('train', 'tune', 'evaluate', 'not_used')      # not_used is optional
 CODE_URL = 'https://github.com/tabahi/bfa_models'
 # A checkpoint without `g2p` in its hyper_parameters was trained on standard_g2p labels.
 G2P_URLS = {'standard_g2p': 'https://github.com/tabahi/Standard-G2P',
@@ -156,6 +159,13 @@ def _metrics_table(metrics):
     return f"| metric | value |\n|---|---|\n{rows}\n"
 
 
+def _data_use_table(use):
+    rows = (('Training (the weights)', 'train'), ('Tuning (choosing the checkpoint)', 'tune'),
+            ('Evaluation only', 'evaluate'), ('Not used', 'not_used'))
+    return ("### What data was used for what\n\n| | |\n|---|---|\n"
+            + "\n".join(f"| **{title}** | {use[key].strip()} |" for title, key in rows if key in use) + "\n\n")
+
+
 def model_card(config, trained_langs=None, repo_id=None, ckpt_name=None):
     labels, train, cfg = config['labels'], config['training'], config['model_config']
     sel = train.get('selection')
@@ -188,7 +198,9 @@ def model_card(config, trained_langs=None, repo_id=None, ckpt_name=None):
     if sel:
         training = (f"**Data:** {sel['train_data']}.  \n**Checkpoint:** experiment "
                     f"`{train.get('experiment')}`, epoch {train.get('epoch')}, selected on "
-                    f"{sel['selected_on']}.  \n{sel['note']}\n\n{_metrics_table(sel['metrics'])}")
+                    f"{sel['selected_on']}.  \n{sel['note']}\n\n"
+                    + (_data_use_table(sel['data_use']) if 'data_use' in sel else '')
+                    + f"### Scores\n\n{_metrics_table(sel['metrics'])}")
         if any(k.startswith('val_') and not k.startswith('val_wild_') for k in sel['metrics']):
             training += (f"\n`val_*` are on held-out {corpus} clips but are scored against the "
                          "model's own alignments (there are no boundary labels outside English), "
@@ -202,9 +214,12 @@ def model_card(config, trained_langs=None, repo_id=None, ckpt_name=None):
                          f"text is phonemised with {g2p}, force-aligned, and the predicted "
                          "onsets are scored against TIMIT's hand-labelled phone boundaries: F1 "
                          "within 25 / 10 ms, and the mean absolute error of matched boundaries. "
-                         "The clips are split in two halves: `tune` picked the checkpoint, "
-                         "`holdout` did not. `nobonus` aligns without the log-mel onset bonus, "
-                         "which shows the network's own share.\n")
+                         + ("The clips are split in two halves: `tune` picked the checkpoint, "
+                            "`holdout` did not. `nobonus` aligns without the log-mel onset bonus, "
+                            "which shows the network's own share.\n"
+                            if 'timit_f1_25ms_tune' in sel['metrics'] else
+                            "They did not pick the checkpoint; the values are the mean of two halves "
+                            "of the clips.\n"))
 
     finetune = ""
     if ckpt_name:
@@ -321,9 +336,11 @@ def load_manifest(path, only=None):
             raise KeyError(f"{path}: model '{name}' needs `suite:` one of {list(SUITE_KEYS)}")
         keys = (*MANIFEST_MODEL_KEYS, *SUITE_KEYS[entry['suite']])
         missing = [k for k in keys if k not in entry]
-        extra = [k for k in entry if k not in keys]
+        extra = [k for k in entry if k not in (*keys, 'data_use')]
         if missing or extra:
             raise KeyError(f"{path}: model '{name}' missing {missing}, unknown {extra}")
+        if 'data_use' in entry and set(entry['data_use']) | {'not_used'} != set(DATA_USE_KEYS):
+            raise KeyError(f"{path}: model '{name}': data_use takes {DATA_USE_KEYS}, only not_used is optional")
     if only:
         unknown = [n for n in only if n not in models]
         if unknown:
@@ -347,7 +364,7 @@ def release(manifest=MANIFEST, only=None):
             raise FileNotFoundError(f"{name}: checkpoint {src} does not exist")
         folder = os.path.join(out_dir, name)
         selection = {k: entry[k] for k in ('trained_langs', 'train_data', 'selected_on',
-                                           'metrics', 'note')}
+                                           'metrics', 'note', 'data_use') if k in entry}
         if entry['suite'] == 'p4mbfa':
             export(src, folder, trained_langs=entry['trained_langs'], selection=selection,
                    repo_id=f"{namespace}/{name}", ckpt_name=entry['ckpt_name'])
@@ -424,6 +441,7 @@ def push(manifest=MANIFEST, only=None, dry_run=False, private=False, message=Non
         url = api.create_repo(repo_id, repo_type='model', private=private, exist_ok=True)
         commit = api.upload_folder(
             repo_id=repo_id, repo_type='model', folder_path=folder,
+            delete_patterns=['ckpt/*'],         # a replaced model's old checkpoint; stays in the history
             commit_message=message or f"Upload {name} ({models[name]['ckpt_name']})")
         print(f"pushed {repo_id}: {url} ({commit.oid[:10]})")
 

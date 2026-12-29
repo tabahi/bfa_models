@@ -42,18 +42,21 @@ lists the source checkpoint, why it was chosen and its metrics). Each repo holds
 `model.safetensors` + `config.json` + a model card, and `ckpt/` with the training checkpoint for
 fine-tuning (`ckpt_path:`); `from_pretrained` downloads only the first two.
 
-Selection rule: never a checkpoint trained without noise; the most training noise wins, ranked
+Selection rule (runs after 2026-12-25 are chosen by `val_wild_acc_25ms` on WildPhonemes instead): never a checkpoint trained without noise; the most training noise wins, ranked
 on validation within that level; plus one best-on-TIMIT latin model for benchmarks (TIMIT is
 clean speech, so it favours low-noise training).
 
 | repo | run, epoch | noise | data | selected on |
 |---|---|---|---|---|
-| `Tabahi/mbfa-latin` | ma04a, 6 | 0.05 | 273.5 h | TIMIT f1@25ms 71.22 tune / 71.70 holdout, best at noise 0.05 |
+| `Tabahi/mbfa-latin` | ma06a, 1 | 0.05 | 273.2 h | WildPhonemes word starts within 25 ms 62.11 tune / 61.03 holdout; trunk from mbfa-fallback |
+| `Tabahi/mbfa-fallback` | mf01a, 4 | 0.04 | 480 h, 63 languages (no `en-US`, `el`, `ur`) | WildPhonemes 59.41 tune / 58.64 holdout |
 | `Tabahi/mbfa-latin-benchmark` | ma02a, 8 | 0.02 | ~170 h (62% sample) | TIMIT f1@25ms 73.33 tune / 72.93 holdout, best of all latin runs |
 | `Tabahi/mbfa-latin-noEnglish` | ma05a, 4 | 0.05 | ~266 h (latin without `en-US`) | TIMIT f1@25ms 71.90 tune / 71.77 holdout, on a language it never trained on |
+| `Tabahi/mbfa-english` | me04a, 3 | 0.05 | LibriTTS 9.1 h, English only | WildPhonemes (en) 63.48 tune / 58.79 holdout (mbfa-latin: 57.51); trunk from mbfa-fallback |
 | `Tabahi/mbfa-cyrillic` | mr01a, 10 | 0.02 | ~40 h (62% sample) | FLEURS val_loss 2.652 |
 | `Tabahi/mbfa-other-alphabetic` | mo01b, 3 | 0.02 | 39.8 h | FLEURS val_loss 2.628 (decoder `boundary_bonus_weight: 0`) |
-| `Tabahi/mbfa-abjad` | mp01a, 5 | 0.02 | 38.2 h | FLEURS val_loss 2.855 |
+| `Tabahi/mbfa-abjad` | mp02a, 4 | 0.02 | 36.8 h (`ar fa ps sd ur`), 93 tokens | WildPhonemes 59.71 tune / 59.21 holdout |
+| `Tabahi/mbfa-urdu` | mu01a, 2 | 0.02 | 6.3 h, mbfa-abjad fine-tuned on Urdu | WildPhonemes 67.31 tune / 67.33 holdout (mbfa-abjad: 67.18) |
 | `Tabahi/mbfa-brahmic` | mb01a, 4 | 0.02 | 16.8 h | FLEURS val_loss 3.555 |
 | `Tabahi/mbfa-cjk` | mc02a, 9 | 0.02 | 14.9 h | FLEURS val_loss 2.830 |
 | `Tabahi/mbfa-vietnamese` | mv01a, 6 | 0.02 | 8.7 h | FLEURS val_loss 3.347 |
